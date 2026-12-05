@@ -48,7 +48,7 @@ Depois é só: **Multiplayer** → **Criar sala aberta** (ou **Criar sala de ban
 - **Combo:** a cada 10 acertos seguidos o multiplicador sobe, até x4. Errar, ou apertar sem nota, zera o combo.
 - **Poder Vilão:** as notas brancas com brilho roxo formam frases. Acerte a frase inteira e ganhe 25% de poder. Com 50% ou mais, aperte `Espaço` para dobrar os pontos (até x8).
 - **Plateia:** o medidor cai quando você erra. No treino, se zerar, você é vaiado para fora do palco. Isso pode ser desligado nas configurações.
-- **Celular/tablet:** toque nas cores na parte de baixo da pista. O botão ⚡ ativa o Poder Vilão. Durante a partida o navegador não seleciona texto nem abre menu quando você segura o dedo numa nota longa.
+- **Celular/tablet:** toque nas cores na parte de baixo da pista. O botão ⚡ ativa o Poder Vilão. Durante a partida o navegador não seleciona texto nem abre menu quando você segura o dedo numa nota longa. No iPhone e no iPad a música toca mesmo com o aparelho no modo silencioso, como num app de música (isso pausa a música de outros apps enquanto o jogo toca).
 - **Quem está online:** o menu principal e a tela do Multiplayer mostram quantas pessoas estão com o jogo aberto agora e quantas estão no meio de uma música (treino, carreira ou multiplayer). Duas abas no mesmo aparelho contam como uma pessoa. Uma aba escondida há mais de 1 minuto deixa de contar (a não ser que esteja numa sala). A contagem também sai em `/api/online`.
 
 ### Dificuldades
@@ -118,7 +118,7 @@ Só o admin envia, renomeia e apaga músicas. A senha vem, nesta ordem, de:
 2. o arquivo `senha-admin.txt` na pasta do projeto, com a senha na primeira linha (fica fora do git);
 3. se não houver nenhum dos dois, uma senha sorteada que aparece no terminal quando o servidor liga e muda a cada vez.
 
-Abra o **Painel do admin** (link na tela inicial, ou `/admin` no endereço) e digite a senha. O navegador guarda o acesso (só um código derivado da senha, não a senha). Trocar a senha desconecta o admin. Depois de 8 senhas erradas, o servidor espera 10 minutos.
+Abra `/admin` no endereço do jogo (ex.: `http://localhost:3000/admin`) e digite a senha. O link **Painel do admin** na tela inicial fica escondido dos jogadores e só aparece no navegador em que o admin já entrou. O navegador guarda o acesso (só um código derivado da senha, não a senha). Trocar a senha desconecta o admin. Depois de 8 senhas erradas, o servidor espera 10 minutos.
 
 No painel do admin, a aba **Músicas** envia, renomeia, apaga e toca uma prévia das músicas, e mostra em que etapa da carreira cada uma está. A aba **Modo Carreira** monta a carreira (veja [Montando a carreira](#montando-a-carreira-admin)).
 

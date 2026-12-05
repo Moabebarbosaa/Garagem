@@ -6,6 +6,39 @@ const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
 const FOCUS_MINE = 1.25;
 const FOCUS_OTHERS = 0.8;
 
+// iPhone/iPad: por padrão o Safari trata o Web Audio como som "ambiente", que some com o celular no
+// silencioso (a chave do lado ou o botão de Ação). "playback" avisa que é música, como num app de música:
+// toca mesmo no silencioso (Safari 16.4 ou mais novo). Nos outros navegadores navigator.audioSession não existe.
+function playbackSession() {
+  try {
+    if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback';
+  } catch {}
+}
+playbackSession();
+
+// iOS antigo (antes do 16.4) não tem essa opção: um <audio> mudo tocando em loop faz o mesmo efeito.
+// Só funciona se começar durante um toque, então é tentado de novo a cada toque até dar certo.
+const OLD_IOS =
+  typeof navigator !== 'undefined' &&
+  !navigator.audioSession &&
+  (/iP(hone|ad|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+let silentEl = null;
+function silentKeepAlive() {
+  if (!OLD_IOS || silentEl) return;
+  // WAV de 0,1 s de silêncio (8 kHz, 8 bits, mono)
+  const n = 800;
+  const buf = new DataView(new ArrayBuffer(44 + n));
+  const str = (o, t) => [...t].forEach((ch, i) => buf.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, 'RIFF'); buf.setUint32(4, 36 + n, true); str(8, 'WAVEfmt '); buf.setUint32(16, 16, true);
+  buf.setUint16(20, 1, true); buf.setUint16(22, 1, true); buf.setUint32(24, 8000, true); buf.setUint32(28, 8000, true);
+  buf.setUint16(32, 1, true); buf.setUint16(34, 8, true); str(36, 'data'); buf.setUint32(40, n, true);
+  for (let i = 0; i < n; i++) buf.setUint8(44 + i, 128);
+  const el = (silentEl = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }))));
+  el.loop = true;
+  el.setAttribute('playsinline', '');
+  el.play().catch(() => (silentEl = null));
+}
+
 function distortionCurve(amount) {
   const n = 2048;
   const curve = new Float32Array(n);
@@ -44,8 +77,11 @@ export class AudioEngine {
 
   /** Cria/retoma o AudioContext. Chame sempre dentro de um gesto do usuário (clique/tecla). */
   ensure() {
+    playbackSession();
+    silentKeepAlive();
     if (!this.ctx) this._build(null);
-    if (this.ctx.state === 'suspended' && !this.paused) this.ctx.resume().catch(() => {});
+    // no iPhone o estado também pode ser "interrupted" (ligação, outro app tocando, tela bloqueada)
+    if (this.ctx.state !== 'running' && this.ctx.state !== 'closed' && !this.paused) this.ctx.resume().catch(() => {});
     return this.ctx;
   }
 

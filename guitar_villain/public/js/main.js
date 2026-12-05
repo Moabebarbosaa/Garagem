@@ -64,8 +64,9 @@ const app = {
 };
 window.GV = app; // ajuda na depuração pelo console
 
-// O navegador só libera áudio depois de um gesto do usuário.
-['pointerdown', 'keydown'].forEach((ev) => window.addEventListener(ev, () => audio.ensure(), { capture: true }));
+// O navegador só libera áudio depois de um gesto do usuário. No iPhone o toque só conta no fim
+// (touchend/pointerup/click), não no pointerdown.
+['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'].forEach((ev) => window.addEventListener(ev, () => audio.ensure(), { capture: true }));
 
 function show(id) {
   $$('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
