@@ -370,9 +370,8 @@ function renderOnline(m = presence.last) {
   $$('[data-online]').forEach((el) => {
     el.classList.toggle('hidden', !on);
     if (!on) return;
-    const playing = m.playing ? `<span class="op-play"> · <b>${m.playing}</b> jogando</span>` : '';
-    el.innerHTML = `<i class="live-dot"></i><span>${m.online <= 1 ? 'Só você online agora' : `<b>${m.online}</b> online${playing}`}</span>`;
-    el.title = 'Pessoas com o Guitar Villain aberto agora. “Jogando” = no meio de uma música (treino, carreira ou multiplayer).';
+    el.innerHTML = `<i class="live-dot"></i><span>${m.online <= 1 ? 'Só você online agora' : `<b>${m.online}</b> online`}</span>`;
+    el.title = 'Pessoas com o Guitar Villain aberto agora.';
   });
 }
 

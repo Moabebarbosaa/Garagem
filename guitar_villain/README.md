@@ -49,7 +49,7 @@ Depois é só: **Multiplayer** → **Criar sala aberta** (ou **Criar sala de ban
 - **Poder Vilão:** as notas brancas com brilho roxo formam frases. Acerte a frase inteira e ganhe 25% de poder. Com 50% ou mais, aperte `Espaço` para dobrar os pontos (até x8).
 - **Plateia:** o medidor cai quando você erra. No treino, se zerar, você é vaiado para fora do palco. Isso pode ser desligado nas configurações.
 - **Celular/tablet:** toque nas cores na parte de baixo da pista. O botão ⚡ ativa o Poder Vilão. Durante a partida o navegador não seleciona texto nem abre menu quando você segura o dedo numa nota longa. No iPhone e no iPad a música toca mesmo com o aparelho no modo silencioso, como num app de música (isso pausa a música de outros apps enquanto o jogo toca).
-- **Quem está online:** o menu principal e a tela do Multiplayer mostram quantas pessoas estão com o jogo aberto agora e quantas estão no meio de uma música (treino, carreira ou multiplayer). Duas abas no mesmo aparelho contam como uma pessoa. Uma aba escondida há mais de 1 minuto deixa de contar (a não ser que esteja numa sala). A contagem também sai em `/api/online`.
+- **Quem está online:** o menu principal e a tela do Multiplayer mostram quantas pessoas estão com o jogo aberto agora. Duas abas no mesmo aparelho contam como uma pessoa. Uma aba escondida há mais de 1 minuto deixa de contar (a não ser que esteja numa sala). `/api/online` também informa quantas estão no meio de uma música.
 
 ### Dificuldades
 
