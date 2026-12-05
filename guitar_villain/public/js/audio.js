@@ -213,7 +213,7 @@ export class AudioEngine {
    */
   _mp3Graph() {
     const c = this.ctx;
-    const g = { kind: 'mp3', srcs: [], mine: null, stemVol: {}, muted: new Set() };
+    const g = { kind: 'mp3', srcs: [], mine: null, stemVol: {}, muted: new Set(), teamMuted: new Set() };
     g.out = c.createGain();
     g.out.gain.value = 0;
     g.out.connect(this.master);
@@ -335,12 +335,29 @@ export class AudioEngine {
     if (!this.g) return;
     const now = this.ctx.currentTime;
     if (this.g.kind === 'mp3') {
-      for (const vol of this.g.muted) this._fade(vol, now, 1, 0.004);
+      // a faixa de um colega de banda que está errando continua muda
+      for (const vol of this.g.muted) if (!this.g.teamMuted.has(vol)) this._fade(vol, now, 1, 0.004);
       this.g.muted.clear();
       return this._muffle(now, 1, 0, 0.01);
     }
     this.g.gate.gain.cancelScheduledValues(now);
     this.g.gate.gain.setTargetAtTime(1, now, 0.004);
+  }
+
+  /** Banda contra banda: some com a faixa do instrumento de um colega que errou. */
+  partMute(key) {
+    const vol = this.g?.stemVol?.[key];
+    if (!vol || vol === this.g.mine || this.g.teamMuted.has(vol)) return;
+    this.g.teamMuted.add(vol);
+    this._fade(vol, this.ctx.currentTime, 0, 0.015);
+  }
+
+  /** ...e traz de volta quando ele acerta (a não ser que o seu próprio erro também a tenha calado). */
+  partUnmute(key) {
+    const vol = this.g?.stemVol?.[key];
+    if (!vol || !this.g.teamMuted.has(vol)) return;
+    this.g.teamMuted.delete(vol);
+    if (!this.g.muted.has(vol)) this._fade(vol, this.ctx.currentTime, 1, 0.004);
   }
 
   _fade(node, now, v, tc) {

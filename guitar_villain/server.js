@@ -2,8 +2,9 @@
 /**
  * Guitar Villain — servidor
  * Serve os arquivos do jogo (pasta public/) e cuida do multiplayer via WebSocket (/ws):
- * salas com código, sincronização de relógio, início simultâneo, placar ao vivo,
- * ataques do Modo Batalha e resultado final.
+ * salas com código (todos contra todos ou banda contra banda), sincronização de relógio,
+ * início simultâneo, placar ao vivo, ataques do Modo Batalha e resultado final.
+ * Também guarda as músicas enviadas pelo admin e a configuração do Modo Carreira.
  */
 const http = require('http');
 const fs = require('fs');
@@ -22,6 +23,12 @@ const START_DELAY_MS = 4000; // contagem regressiva antes da música
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const DIFFICULTIES = ['easy', 'medium', 'hard', 'expert'];
 const ATTACKS = ['nevoa', 'tremor', 'turbo', 'espelho'];
+// Banda contra banda: duas bandas (A e B) de 2, 3 ou 4 pessoas
+const TEAMS = ['A', 'B'];
+const TEAM_SIZES = [2, 3, 4];
+const BAND_NAMES = { A: 'Banda Vermelha', B: 'Banda Azul' };
+// instrumento de quem entra numa banda sem ter escolhido: primeiro os instrumentos "de verdade"
+const BAND_PART_ORDER = ['guitar', 'bass', 'drums', 'keys', 'full'];
 // Músicas enviadas (MP3 + análise feita no navegador de quem enviou)
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 const MAX_MP3_BYTES = 30 * 1024 * 1024; // por faixa
@@ -179,17 +186,62 @@ function defaultSong() {
 /** Troca a música da sala: quem não é o líder deixa de estar pronto, e quem tocava um instrumento que ela não tem passa para o padrão. */
 function setRoomSong(room, song) {
   room.song = song;
-  const parts = songParts(song);
-  for (const p of room.players.values()) {
-    if (p.id !== room.hostId) p.ready = false;
-    if (!parts.includes(p.instrument)) p.instrument = defaultPart(parts);
-  }
+  for (const p of room.players.values()) if (p.id !== room.hostId) p.ready = false;
+  fixInstruments(room);
   broadcast(room, snapshot(room));
 }
 
-/** Instrumento de quem não escolheu (ou escolheu um que a música não tem): Geral, senão guitarra. */
-function defaultPart(parts) {
+/** Instrumento de quem não escolheu (ou escolheu um que a música não tem): Geral, senão guitarra; na banda, guitarra primeiro. */
+function defaultPart(parts, bands = false) {
+  if (bands) return BAND_PART_ORDER.find((k) => parts.includes(k)) || parts[0];
   return ['full', 'guitar'].find((k) => parts.includes(k)) || parts[0];
+}
+
+// ---------------------------------------------------------------- bandas
+function bandMembers(room, team) {
+  return [...room.players.values()].filter((p) => p.team === team);
+}
+
+/** Na banda, cada um toca um instrumento diferente, desde que a música tenha instrumentos para todos. */
+function bandUnique(room, team) {
+  return room.mode === 'bands' && songParts(room.song).length >= bandMembers(room, team).length;
+}
+
+/** Quem da banda já toca esse instrumento (null se ninguém, ou se a música não tem instrumentos para todos). */
+function instrumentOwner(room, player, instrument) {
+  if (room.mode !== 'bands' || !bandUnique(room, player.team)) return null;
+  return bandMembers(room, player.team).find((p) => p !== player && p.instrument === instrument) || null;
+}
+
+/**
+ * Ajusta o instrumento de todos: o que a música não tem vira o padrão; na banda, quem escolheu
+ * o mesmo de um colega que chegou antes passa para um instrumento livre.
+ */
+function fixInstruments(room) {
+  const parts = songParts(room.song);
+  const bands = room.mode === 'bands';
+  for (const p of room.players.values()) if (!parts.includes(p.instrument)) p.instrument = defaultPart(parts, bands);
+  if (!bands) return;
+  for (const team of TEAMS) {
+    if (!bandUnique(room, team)) continue;
+    const used = new Set();
+    const clash = [];
+    for (const p of bandMembers(room, team)) {
+      if (used.has(p.instrument)) clash.push(p);
+      else used.add(p.instrument);
+    }
+    for (const p of clash) {
+      const free = BAND_PART_ORDER.find((k) => parts.includes(k) && !used.has(k));
+      if (!free) continue;
+      p.instrument = free;
+      used.add(free);
+    }
+  }
+}
+
+/** Quantas pessoas cabem na sala. */
+function capacity(room) {
+  return room.mode === 'bands' ? room.teamSize * 2 : MAX_PLAYERS;
 }
 
 function cleanText(v, max) {
@@ -358,6 +410,7 @@ async function handleSongAdmin(req, res, id) {
   if (req.method === 'DELETE') {
     const files = [`${id}.json`, ...library.get(id).files];
     library.delete(id);
+    removeFromCareer(id);
     for (const f of files) fs.rm(path.join(UPLOAD_DIR, f), { force: true }, () => {});
     // salas que estavam com essa música passam para a mais nova que sobrou (ou ficam sem música)
     for (const room of rooms.values()) {
@@ -378,6 +431,96 @@ async function handleSongAdmin(req, res, id) {
     sendJson(res, 200, { song: publicSummary(library.get(id)) });
   } catch (err) {
     sendJson(res, 400, { error: `Não consegui salvar: ${err.message}.` });
+  }
+}
+
+// ---------------------------------------------------------------- Modo Carreira
+// O admin monta etapas (como no Guitar Hero 3): cada uma tem um nome, um local, algumas músicas e,
+// opcionalmente, um bis. O progresso de cada jogador fica no navegador dele; aqui só fica a configuração.
+const CAREER_FILE = path.join(UPLOAD_DIR, 'career.json');
+const MAX_TIERS = 30;
+const MAX_TIER_SONGS = 12;
+let career = { v: 1, name: 'Turnê do Vilão', minStars: 0, tiers: [] };
+
+/** Confere a carreira enviada pelo admin. Músicas que não existem mais são tiradas. */
+function cleanCareer(c) {
+  if (!c || typeof c !== 'object' || !Array.isArray(c.tiers)) throw new Error('formato inválido');
+  if (c.tiers.length > MAX_TIERS) throw new Error(`no máximo ${MAX_TIERS} etapas`);
+  const out = { v: 1, name: cleanText(c.name, 40) || 'Modo Carreira', minStars: Math.round(num(c.minStars, 0, 5, 0)), tiers: [] };
+  const ids = new Set();
+  for (const t of c.tiers) {
+    let id = String(t?.id ?? '').replace(/[^a-z0-9-]/gi, '').slice(0, 24);
+    if (!id || ids.has(id)) id = 't' + crypto.randomBytes(4).toString('hex');
+    ids.add(id);
+    const seen = new Set();
+    const songs = [];
+    for (const v of Array.isArray(t.songs) ? t.songs : []) {
+      const sid = String(v);
+      if (UPLOAD_ID.test(sid) && library.has(sid) && !seen.has(sid) && songs.length < MAX_TIER_SONGS) {
+        seen.add(sid);
+        songs.push(sid);
+      }
+    }
+    const enc = String(t.encore ?? '');
+    const encore = UPLOAD_ID.test(enc) && library.has(enc) && !seen.has(enc) ? enc : null;
+    out.tiers.push({
+      id,
+      name: cleanText(t.name, 40) || `Etapa ${out.tiers.length + 1}`,
+      venue: cleanText(t.venue, 40),
+      songs,
+      encore,
+      // quantas músicas da etapa é preciso passar para liberar o bis (ou a próxima etapa, se não tiver bis)
+      required: songs.length ? Math.round(num(t.required ?? songs.length, 1, songs.length, songs.length)) : 0,
+    });
+  }
+  return out;
+}
+
+function loadCareer() {
+  try {
+    career = cleanCareer(JSON.parse(fs.readFileSync(CAREER_FILE, 'utf8')));
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.warn(`   Ignorando career.json: ${err.message}.`);
+  }
+}
+
+function saveCareer() {
+  fs.writeFileSync(`${CAREER_FILE}.tmp`, JSON.stringify(career, null, 1));
+  fs.renameSync(`${CAREER_FILE}.tmp`, CAREER_FILE);
+}
+
+/** PUT /api/career — só o admin. */
+async function handleCareerSave(req, res) {
+  if (!isAdmin(req)) return sendJson(res, 403, { error: 'Só o admin pode mudar a carreira. Entre como admin de novo.' });
+  try {
+    career = cleanCareer(JSON.parse((await readBody(req, 256 * 1024)).toString('utf8')));
+    saveCareer();
+    console.log(`   🏆 Carreira salva: ${career.tiers.length} etapa(s)`);
+    sendJson(res, 200, { career });
+  } catch (err) {
+    sendJson(res, 400, { error: `Não consegui salvar a carreira: ${err.message}.` });
+  }
+}
+
+/** Tira da carreira uma música apagada. */
+function removeFromCareer(id) {
+  let changed = false;
+  for (const t of career.tiers) {
+    if (t.songs.includes(id)) {
+      t.songs = t.songs.filter((s) => s !== id);
+      t.required = Math.min(t.required, t.songs.length);
+      if (t.songs.length && !t.required) t.required = 1;
+      changed = true;
+    }
+    if (t.encore === id) {
+      t.encore = null;
+      changed = true;
+    }
+  }
+  if (changed) {
+    try {
+      saveCareer();
+    } catch {}
   }
 }
 
@@ -427,6 +570,10 @@ const server = http.createServer((req, res) => {
   }
   const songRoute = /^\/api\/songs\/(up-[0-9a-f]{16})$/.exec(pathname);
   if (songRoute && (req.method === 'DELETE' || req.method === 'PATCH')) return handleSongAdmin(req, res, songRoute[1]);
+  if (pathname === '/api/career') {
+    if (req.method === 'PUT') return handleCareerSave(req, res);
+    return sendJson(res, 200, { career });
+  }
   if (pathname === '/api/admin/login' && req.method === 'POST') return handleLogin(req, res);
   if (pathname === '/api/admin/check') return sendJson(res, 200, { admin: isAdmin(req) });
   if (pathname.startsWith('/uploads/')) return serveUpload(pathname, res);
@@ -440,6 +587,12 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, rooms: rooms.size }));
     return;
   }
+  // painel do admin (com barra no fim, os caminhos relativos da página quebrariam)
+  if (pathname === '/admin/') {
+    res.writeHead(301, { location: '/admin' }).end();
+    return;
+  }
+  if (pathname === '/admin') pathname = '/admin.html';
   if (pathname.endsWith('/')) pathname += 'index.html';
   const file = path.normalize(path.join(PUBLIC_DIR, pathname));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) {
@@ -512,12 +665,17 @@ function snapshot(room) {
     state: room.state,
     song: room.song,
     battle: room.battle,
+    mode: room.mode,
+    teamSize: room.teamSize,
+    capacity: capacity(room),
+    bandNames: BAND_NAMES,
     players: [...room.players.values()].map((p) => ({
       id: p.id,
       name: p.name,
       color: p.color,
       difficulty: p.difficulty,
       instrument: p.instrument,
+      team: p.team,
       ready: p.ready,
       inGame: room.state === 'playing' && room.roster.includes(p.id),
     })),
@@ -529,13 +687,15 @@ function freshLive() {
 }
 
 // ---------------------------------------------------------------- salas
-function createRoom(player) {
+function createRoom(player, opts = {}) {
   const room = {
     code: makeCode(),
     hostId: player.id,
     players: new Map(),
     state: 'lobby',
     song: defaultSong(), // null = o servidor ainda não tem músicas
+    mode: opts.mode === 'bands' ? 'bands' : 'ffa', // ffa = todos contra todos
+    teamSize: TEAM_SIZES.includes(Number(opts.teamSize)) ? Number(opts.teamSize) : 2,
     battle: false,
     roster: [],
     startAt: 0,
@@ -548,11 +708,17 @@ function createRoom(player) {
 
 function joinRoom(room, player) {
   player.room = room;
-  if (!songParts(room.song).includes(player.instrument)) player.instrument = defaultPart(songParts(room.song));
+  player.team = null;
+  if (room.mode === 'bands') {
+    // entra na banda com menos gente (empate: a vermelha)
+    const [a, b] = TEAMS.map((t) => bandMembers(room, t).length);
+    player.team = b < a ? 'B' : 'A';
+  }
   player.ready = false;
   player.live = freshLive();
   player.final = null;
   room.players.set(player.id, player);
+  fixInstruments(room);
   broadcast(room, snapshot(room));
 }
 
@@ -570,6 +736,7 @@ function leaveRoom(player) {
   if (room.hostId === player.id) room.hostId = room.players.keys().next().value;
   broadcast(room, { type: 'feed', kind: 'left', name: player.name });
   if (room.state === 'playing') maybeFinish(room);
+  else fixInstruments(room);
   broadcast(room, snapshot(room));
 }
 
@@ -587,7 +754,9 @@ function startGame(room, duration) {
     startAt: room.startAt,
     song: room.song,
     battle: room.battle,
-    roster: [...room.players.values()].map((p) => ({ id: p.id, name: p.name, color: p.color, difficulty: p.difficulty, instrument: p.instrument })),
+    mode: room.mode,
+    bandNames: BAND_NAMES,
+    roster: [...room.players.values()].map((p) => ({ id: p.id, name: p.name, color: p.color, difficulty: p.difficulty, instrument: p.instrument, team: p.team })),
   });
   broadcast(room, snapshot(room));
   clearTimeout(room.endTimer);
@@ -608,14 +777,27 @@ function finishGame(room) {
     .filter(Boolean)
     .map((p) => {
       const f = p.final || { score: p.live.score, hits: 0, total: 0, accuracy: 0, maxCombo: 0, perfects: 0, eliminated: p.live.el, elimTime: 0, incomplete: true };
-      return { id: p.id, name: p.name, color: p.color, difficulty: p.difficulty, instrument: p.instrument, ...f };
+      return { id: p.id, name: p.name, color: p.color, difficulty: p.difficulty, instrument: p.instrument, team: p.team, ...f };
     });
   ranking.sort((a, b) => {
     if (room.battle && a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
     if (room.battle && a.eliminated && b.eliminated && a.elimTime !== b.elimTime) return b.elimTime - a.elimTime;
     return b.score - a.score;
   });
-  broadcast(room, { type: 'results', ranking, battle: room.battle, song: room.song });
+  const msg = { type: 'results', ranking, battle: room.battle, song: room.song, mode: room.mode };
+  if (room.mode === 'bands') {
+    // placar de cada banda = soma dos pontos; no Modo Batalha, a banda que teve todo mundo eliminado perde
+    const bands = TEAMS.map((team) => {
+      const ms = ranking.filter((r) => r.team === team);
+      return { team, name: BAND_NAMES[team], score: ms.reduce((a, r) => a + r.score, 0), size: ms.length, out: room.battle && ms.length > 0 && ms.every((r) => r.eliminated) };
+    }).filter((b) => b.size > 0);
+    bands.sort((a, b) => (a.out !== b.out ? (a.out ? 1 : -1) : b.score - a.score));
+    msg.bands = bands;
+    msg.tie = bands.length === 2 && bands[0].out === bands[1].out && bands[0].score === bands[1].score;
+    const order = bands.map((b) => b.team);
+    ranking.sort((a, b) => order.indexOf(a.team) - order.indexOf(b.team) || b.score - a.score);
+  }
+  broadcast(room, msg);
   room.state = 'lobby';
   room.roster = [];
   for (const p of room.players.values()) p.ready = false;
@@ -654,6 +836,7 @@ wss.on('connection', (ws) => {
     color: '#ff2e88',
     difficulty: 'medium',
     instrument: 'guitar',
+    team: null,
     ready: false,
     room: null,
     live: freshLive(),
@@ -689,7 +872,7 @@ wss.on('connection', (ws) => {
 
       case 'create':
         if (room) leaveRoom(player);
-        createRoom(player);
+        createRoom(player, { mode: m.mode, teamSize: m.teamSize });
         break;
 
       case 'join': {
@@ -697,7 +880,10 @@ wss.on('connection', (ws) => {
         const target = rooms.get(code);
         if (!target) return send(ws, { type: 'error', code: 'not_found', msg: `Sala ${code || '?'} não encontrada.` });
         if (target === room) return send(ws, snapshot(room));
-        if (target.players.size >= MAX_PLAYERS) return send(ws, { type: 'error', code: 'full', msg: 'Essa sala está cheia (máximo de 8 vilões).' });
+        if (target.players.size >= capacity(target)) {
+          const msg = target.mode === 'bands' ? `Essa sala está cheia (${target.teamSize}x${target.teamSize}).` : 'Essa sala está cheia (máximo de 8 vilões).';
+          return send(ws, { type: 'error', code: 'full', msg });
+        }
         if (room) leaveRoom(player);
         joinRoom(target, player);
         break;
@@ -728,11 +914,38 @@ wss.on('connection', (ws) => {
         broadcast(room, snapshot(room));
         break;
 
-      case 'setInstrument':
+      case 'setInstrument': {
         if (!room || room.state !== 'lobby' || !songParts(room.song).includes(m.instrument)) return;
+        const owner = instrumentOwner(room, player, m.instrument);
+        if (owner) return send(ws, { type: 'error', code: 'taken', msg: `${owner.name} já toca esse instrumento na sua banda.` });
         player.instrument = m.instrument;
         broadcast(room, snapshot(room));
         break;
+      }
+
+      case 'setTeam': {
+        if (!room || room.state !== 'lobby' || room.mode !== 'bands' || !TEAMS.includes(m.team) || m.team === player.team) return;
+        if (bandMembers(room, m.team).length >= room.teamSize) return send(ws, { type: 'error', code: 'band_full', msg: `A ${BAND_NAMES[m.team]} já está completa.` });
+        player.team = m.team;
+        player.ready = false;
+        // vai para o fim da fila da banda nova: quem já estava lá mantém o instrumento
+        room.players.delete(player.id);
+        room.players.set(player.id, player);
+        fixInstruments(room);
+        broadcast(room, snapshot(room));
+        break;
+      }
+
+      case 'setFormat': {
+        if (!isHost || room.state !== 'lobby' || room.mode !== 'bands') return;
+        const size = Number(m.teamSize);
+        if (!TEAM_SIZES.includes(size)) return;
+        const big = TEAMS.find((t) => bandMembers(room, t).length > size);
+        if (big) return send(ws, { type: 'error', code: 'format', msg: `A ${BAND_NAMES[big]} tem mais de ${size} pessoas. Alguém precisa sair dela antes.` });
+        room.teamSize = size;
+        broadcast(room, snapshot(room));
+        break;
+      }
 
       case 'ready':
         if (!room || room.state !== 'lobby') return;
@@ -745,6 +958,11 @@ wss.on('connection', (ws) => {
         if (!library.has(room.song?.id)) return send(ws, { type: 'error', code: 'no_song', msg: 'Escolha uma música antes de começar.' });
         const notReady = [...room.players.values()].filter((p) => p.id !== room.hostId && !p.ready);
         if (notReady.length) return send(ws, { type: 'error', code: 'not_ready', msg: `Esperando: ${notReady.map((p) => p.name).join(', ')}.` });
+        if (room.mode === 'bands') {
+          const [a, b] = TEAMS.map((t) => bandMembers(room, t).length);
+          if (!a || !b) return send(ws, { type: 'error', code: 'bands', msg: 'Cada banda precisa de pelo menos uma pessoa.' });
+          if (a !== b) return send(ws, { type: 'error', code: 'bands', msg: `As bandas estão desiguais (${a} x ${b}). Alguém precisa trocar de banda.` });
+        }
         startGame(room, num(m.duration, 10, 900, 240));
         break;
       }
@@ -771,9 +989,10 @@ wss.on('connection', (ws) => {
         if (!room || room.state !== 'playing' || !room.battle || player.live.el) return;
         const now = Date.now();
         if (now - player.lastAttack < 3000) return;
+        // na banda contra banda, o ataque vai para quem lidera a banda rival
         const targets = room.roster
           .map((id) => room.players.get(id))
-          .filter((p) => p && p.id !== player.id && !p.live.el);
+          .filter((p) => p && p.id !== player.id && !p.live.el && (room.mode !== 'bands' || p.team !== player.team));
         if (!targets.length) return;
         player.lastAttack = now;
         targets.sort((a, b) => b.live.score - a.live.score);
@@ -855,9 +1074,11 @@ server.on('listening', () => {
     console.log(`\n   🔑 Senha de admin desta vez: ${ADMIN.senha}`);
     console.log('      (muda sempre que o servidor liga; para fixar, crie senha-admin.txt com a sua senha)');
   }
+  console.log(`   Painel do admin:   http://localhost:${currentPort}/admin`);
   console.log(`   Músicas enviadas: ${library.size} (pasta ${path.relative(process.cwd(), UPLOAD_DIR).startsWith('..') ? UPLOAD_DIR : path.relative(process.cwd(), UPLOAD_DIR)})`);
   console.log('\n   Para desligar: feche esta janela ou aperte Ctrl+C\n');
 });
 
 loadLibrary();
+loadCareer();
 server.listen(currentPort, HOST);

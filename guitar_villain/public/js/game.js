@@ -16,14 +16,18 @@ export const ATTACK_INFO = {
   espelho: { label: 'Espelho', icon: '🪞', desc: 'as cores trocam de lado' },
 };
 const MULT_COLORS = { 1: '#e5e7eb', 2: '#ff8a1c', 3: '#22d65e', 4: '#c084fc' };
+// banda contra banda: A = vermelha, B = azul
+export const BAND_COLORS = { A: '#ff3348', B: '#2b8cff' };
 
 export class Game {
   /**
-   * opts: { canvas, audio, song, chart, settings, mode: 'solo'|'online', me, opponents, battle, net, onFinish, onEscape }
+   * opts: { canvas, audio, song, chart, settings, mode: 'solo'|'online', me, opponents, battle, net, onFinish, onEscape,
+   *         bands: { myTeam, names } na banda contra banda, allowNoFail: false na carreira (a plateia sempre pode vaiar) }
    */
   constructor(opts) {
     Object.assign(this, opts);
     this.part = this.part || 'guitar';
+    this.bands = this.bands || null;
     this.multiPart = partsOf(this.song).length > 1; // mostra o instrumento no placar quando dá para escolher
     this.c = this.canvas.getContext('2d');
     this.notes = this.chart.notes;
@@ -62,10 +66,13 @@ export class Game {
     this.touchLanes = new Map();
     this.opponents = (this.opponents || []).map((o) => ({
       ...o,
+      mate: !!this.bands && o.team === this.bands.myTeam,
       states: new Uint8Array(o.chart.notes.length),
       score: 0, combo: 0, mult: 1, rock: 0.5, power: 0, pa: false, el: false,
       flash: [0, 0, 0, 0, 0],
     }));
+    // na banda contra banda, as mini-pistas mostram primeiro os colegas
+    if (this.bands) this.opponents.sort((a, b) => (a.mate === b.mate ? 0 : a.mate ? -1 : 1));
     this.keyLane = {};
     this.settings.keys.forEach((code, i) => (this.keyLane[code] = i));
     this._onKeyDown = (e) => this.onKeyDown(e);
@@ -143,20 +150,30 @@ export class Game {
     this.view = makeView(W / 2, topY, strikeY, width, L);
 
     this.minis = [];
-    const opps = this.opponents.slice(0, 4);
     const sideW = W / 2 - width * 0.6 - 20;
-    if (!this.narrow && opps.length && sideW > 140) {
-      const leftN = Math.ceil(opps.length / 2);
-      const rightN = opps.length - leftN;
-      opps.forEach((op, k) => {
-        const side = k % 2 === 0 ? -1 : 1;
-        const slot = Math.floor(k / 2);
-        const n = side < 0 ? leftN : rightN;
-        const slotW = sideW / n;
-        const mw = Math.min(slotW * 0.82, 200) * (DIFFS[op.difficulty].lanes / 5);
-        const cx = W / 2 + side * (width * 0.6 + 20 + (slot + 0.5) * slotW);
-        this.minis.push({ op, view: makeView(cx, H * 0.3, H * 0.64, mw, op.chart.lanes, 2.0) });
-      });
+    if (!this.narrow && this.opponents.length && sideW > 140) {
+      // banda contra banda: colegas à esquerda, rivais à direita (até 3 de cada); senão, até 4 rivais alternando os lados
+      let groups;
+      if (this.bands) {
+        groups = [
+          [-1, this.opponents.filter((o) => o.mate).slice(0, 3)],
+          [1, this.opponents.filter((o) => !o.mate).slice(0, 3)],
+        ];
+      } else {
+        const opps = this.opponents.slice(0, 4);
+        groups = [
+          [-1, opps.filter((_, k) => k % 2 === 0)],
+          [1, opps.filter((_, k) => k % 2 === 1)],
+        ];
+      }
+      for (const [side, list] of groups) {
+        const slotW = sideW / Math.max(1, list.length);
+        list.forEach((op, slot) => {
+          const mw = Math.min(slotW * 0.82, 200) * (DIFFS[op.difficulty].lanes / 5);
+          const cx = W / 2 + side * (width * 0.6 + 20 + (slot + 0.5) * slotW);
+          this.minis.push({ op, view: makeView(cx, H * 0.3, H * 0.64, mw, op.chart.lanes, 2.0) });
+        });
+      }
     }
   }
 
@@ -318,7 +335,8 @@ export class Game {
   checkRock() {
     if (this.rock > 0) return;
     this.rock = 0;
-    if (this.mode === 'solo' && !this.settings.noFail && !this.failed) {
+    const noFail = this.allowNoFail !== false && this.settings.noFail;
+    if (this.mode === 'solo' && !noFail && !this.failed) {
       this.failed = true;
       this.audio.leadMute();
       this.audio.boo();
@@ -369,6 +387,14 @@ export class Game {
         }
       }
       for (const i of p.misses) if (i < op.states.length) op.states[i] = 2;
+      // banda: quando um colega erra, o instrumento dele some do som (e volta quando ele acerta)
+      if (op.mate && op.instrument !== this.part && !this.finished) {
+        const lastHit = p.hits.length ? Math.max(...p.hits) : -1;
+        const lastMiss = p.misses.length ? Math.max(...p.misses) : -1;
+        if (p.el) this.audio.partMute(op.instrument);
+        else if (lastMiss > lastHit) this.audio.partMute(op.instrument);
+        else if (lastHit >= 0) this.audio.partUnmute(op.instrument);
+      }
     }
   }
 
@@ -662,6 +688,14 @@ export class Game {
     const { op, view: v } = m;
     const y = v.strikeY + 34;
     c.textAlign = 'center';
+    if (this.bands && BAND_COLORS[op.team]) {
+      // faixa da cor da banda em cima do nome
+      c.fillStyle = BAND_COLORS[op.team];
+      c.fillRect(v.cx - 28, y - 30, 56, 4);
+      c.font = '600 11px "Chakra Petch", system-ui, sans-serif';
+      c.fillStyle = op.mate ? '#e9d5ff' : '#a596b8';
+      c.fillText(op.mate ? 'SUA BANDA' : 'RIVAL', v.cx, y - 16);
+    }
     c.fillStyle = op.color;
     c.font = '700 15px "Chakra Petch", system-ui, sans-serif';
     c.fillText(op.name, v.cx, y);
@@ -670,7 +704,9 @@ export class Game {
     c.fillText(op.score.toLocaleString('pt-BR'), v.cx, y + 22);
     c.font = '600 12px "Chakra Petch", system-ui, sans-serif';
     c.fillStyle = op.pa ? '#e879f9' : MULT_COLORS[Math.min(4, op.mult)] || '#e5e7eb';
-    c.fillText(`x${op.mult} · combo ${op.combo} · ${this.multiPart ? `${PART_LABEL[op.instrument] || ''} ` : ''}${DIFFS[op.difficulty].label}`, v.cx, y + 40);
+    const inst = this.multiPart ? `${PART_LABEL[op.instrument] || ''} ` : '';
+    // mini-pista estreita (muita gente na sala): linha mais curta para não invadir a vizinha
+    c.fillText(v.width < 130 ? `x${op.mult} · ${inst || DIFFS[op.difficulty].label}` : `x${op.mult} · combo ${op.combo} · ${inst}${DIFFS[op.difficulty].label}`, v.cx, y + 40);
     // plateia
     const bw = v.width * 0.9;
     c.fillStyle = 'rgba(255,255,255,0.12)';
@@ -707,7 +743,8 @@ export class Game {
     c.fillText(`${this.song.artist}${this.song.artist ? ' · ' : ''}${this.multiPart ? `${PART_LABEL[this.part] || ''} · ` : ''}${DIFFS[this.chart.diff].label}`, 16, 46);
 
     // placar geral (online)
-    if (this.mode === 'online') {
+    if (this.mode === 'online' && this.bands) this.drawBandBoard(c, font);
+    else if (this.mode === 'online') {
       const rows = [{ name: this.me.name, color: this.me.color, score: Math.floor(this.score), el: this.eliminated, me: true }, ...this.opponents.map((o) => ({ name: o.name, color: o.color, score: o.score, el: o.el }))];
       rows.sort((a, b) => (a.el !== b.el ? (a.el ? 1 : -1) : b.score - a.score));
       let y = 76;
@@ -805,6 +842,69 @@ export class Game {
         c.font = font(700, 17);
         c.fillText(`${info.icon} ${info.label.toUpperCase()}! — de ${e.from}`, W / 2, y + 4);
       });
+    }
+  }
+
+  /** Banda contra banda: cabo de guerra no topo e, à esquerda, o placar de cada banda com os integrantes. */
+  drawBandBoard(c, font) {
+    const { W } = this;
+    const my = this.bands.myTeam;
+    const teams = my === 'B' ? ['B', 'A'] : ['A', 'B']; // a sua banda primeiro
+    const rows = { A: [], B: [] };
+    rows[my]?.push({ name: this.me.name, color: this.me.color, score: Math.floor(this.score), el: this.eliminated, me: true });
+    for (const o of this.opponents) rows[o.team]?.push({ name: o.name, color: o.color, score: o.score, el: o.el });
+    const total = (t) => rows[t].reduce((a, r) => a + r.score, 0);
+    const name = (t) => this.bands.names?.[t] || `Banda ${t}`;
+
+    // cabo de guerra
+    const ta = total('A');
+    const tb = total('B');
+    const share = ta + tb > 0 ? ta / (ta + tb) : 0.5;
+    const bw = Math.min(W * 0.42, 520);
+    const x0 = W / 2 - bw / 2;
+    const y0 = 14;
+    c.fillStyle = 'rgba(10,6,16,0.75)';
+    c.fillRect(x0 - 4, y0 - 4, bw + 8, 18);
+    c.fillStyle = BAND_COLORS.A;
+    c.fillRect(x0, y0, bw * share, 10);
+    c.fillStyle = BAND_COLORS.B;
+    c.fillRect(x0 + bw * share, y0, bw * (1 - share), 10);
+    c.fillStyle = '#fff';
+    c.fillRect(x0 + bw * share - 1.5, y0 - 4, 3, 18);
+    c.font = font(700, 13);
+    c.textAlign = 'left';
+    c.fillStyle = '#ffd0d6';
+    c.fillText(`${name('A')} ${ta.toLocaleString('pt-BR')}`, x0, y0 + 30);
+    c.textAlign = 'right';
+    c.fillStyle = '#cfe2ff';
+    c.fillText(`${tb.toLocaleString('pt-BR')} ${name('B')}`, x0 + bw, y0 + 30);
+
+    // placar das bandas à esquerda
+    let y = 76;
+    c.textAlign = 'left';
+    for (const t of teams) {
+      if (!rows[t].length) continue;
+      c.fillStyle = rgba(BAND_COLORS[t], t === my ? 0.32 : 0.2);
+      c.fillRect(12, y - 16, 230, 23);
+      c.fillStyle = BAND_COLORS[t];
+      c.fillRect(12, y - 16, 4, 23);
+      c.font = font(700, 14);
+      c.fillStyle = '#fff';
+      c.fillText(`${name(t)}${t === my ? ' (sua)' : ''}`, 22, y);
+      c.textAlign = 'right';
+      c.fillText(total(t).toLocaleString('pt-BR'), 236, y);
+      c.textAlign = 'left';
+      y += 21;
+      for (const r of rows[t].sort((a, b) => b.score - a.score)) {
+        c.font = font(r.me ? 700 : 500, 12);
+        c.fillStyle = r.el ? '#6b6478' : r.me ? '#fff' : '#d8cfe6';
+        c.fillText(`${r.el ? '☠ ' : ''}${r.name}`, 28, y);
+        c.textAlign = 'right';
+        c.fillText(r.score.toLocaleString('pt-BR'), 236, y);
+        c.textAlign = 'left';
+        y += 15;
+      }
+      y += 10;
     }
   }
 

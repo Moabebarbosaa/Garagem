@@ -104,6 +104,13 @@ export function adminLogout() {
   setToken(null);
 }
 
+/** fetch com o token do admin; se o servidor recusar (a senha mudou), sai do admin. */
+export async function adminFetch(url, opts = {}) {
+  const r = await fetch(url, { ...opts, headers: adminHeaders(opts.headers || {}) });
+  if (r.status === 403) setToken(null);
+  return r;
+}
+
 export async function renameSong(id, title, artist) {
   const r = await fetch(`/api/songs/${id}`, { method: 'PATCH', headers: adminHeaders({ 'content-type': 'application/json' }), body: JSON.stringify({ title, artist }) });
   const reply = await r.json().catch(() => ({}));

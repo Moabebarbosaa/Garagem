@@ -1,18 +1,16 @@
-// Guitar Villain — telas, sala online e fluxo do jogo.
+// Guitar Villain — menu principal, carreira, treino, salas online (todos contra todos e banda contra banda) e fluxo do jogo.
 import { AudioEngine } from './audio.js';
 import { Net } from './net.js';
 import { getSong, formatTime, STYLE_LABEL } from './music.js';
-import { buildChart, DIFFS, DIFF_ORDER, PARTS, PART_LABEL, partsOf, pickPart } from './chart.js';
-import { Game, ATTACK_INFO } from './game.js';
+import { buildChart, DIFFS, DIFF_ORDER, PART_LABEL, partsOf, pickPart } from './chart.js';
+import { Game, ATTACK_INFO, BAND_COLORS } from './game.js';
 import { LANE_COLORS } from './highway.js';
 import { loadSettings, saveSettings, KEY_PRESETS, DEFAULTS, keyLabel, getBest, setBest } from './settings.js';
-import {
-  isUpload, refreshLibrary, libraryState, libraryIds, libraryMeta, uploadStatus, ensureLoaded, onLibraryChange,
-  analyzeFiles, packSong, previewCounts, uploadSong, songFromData, tagsFromFileName, guessRoles, ROLES, ROLE_LABEL, MIN_PART_NOTES,
-  isAdmin, checkAdmin, adminLogin, adminLogout, renameSong, deleteSong,
-} from './library.js';
+import { isUpload, refreshLibrary, libraryState, libraryIds, libraryMeta, uploadStatus, ensureLoaded, onLibraryChange, isAdmin, checkAdmin } from './library.js';
+import { fetchCareer, careerConfig, careerState, careerView, findSong, recordResult, nextUp, minStarsOf } from './career.js';
 
 const $ = (s) => document.querySelector(s);
+const $$ = (s) => document.querySelectorAll(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const songKey = (sel) => sel?.id || '';
@@ -20,20 +18,23 @@ const songKey = (sel) => sel?.id || '';
 const recordKey = (sel, part) => (part && part !== 'guitar' ? `${songKey(sel)}:${part}` : songKey(sel));
 const stars = (n) => '★'.repeat(n) + '☆'.repeat(Math.max(0, 5 - n));
 const COLORS = ['#ff2e88', '#ff3348', '#ff8a1c', '#ffd21f', '#22d65e', '#22d3ee', '#2b8cff', '#a855f7'];
+const TEAMS = ['A', 'B'];
 
 const settings = loadSettings();
 if (!settings.name) settings.name = `Vilão ${10 + Math.floor(Math.random() * 90)}`;
 if (!DIFFS[settings.difficulty]) settings.difficulty = 'medium';
+if (!DIFFS[settings.careerDiff]) settings.careerDiff = settings.difficulty;
+if (![2, 3, 4].includes(settings.bandSize)) settings.bandSize = 2;
 
 const audio = new AudioEngine();
 audio.volume = settings.volume;
 const net = new Net();
 
 const app = {
-  mode: null, // 'solo' | 'online'
+  mode: null, // 'solo' (treino) | 'career' | 'online'
   room: null,
   myId: null,
-  sel: null, // música escolhida no modo solo ({ id, seed }); null = nenhuma ainda
+  sel: null, // música escolhida no treino ({ id, seed }); null = nenhuma ainda
   diff: settings.difficulty,
   part: settings.instrument || 'full',
   partReq: null, // último pedido de instrumento mandado ao servidor (evita repetir)
@@ -41,6 +42,11 @@ const app = {
   previewing: null,
   previewTimer: null,
   songItems: [],
+  careerDiff: settings.careerDiff,
+  careerSel: null, // { tierId, songId } escolhida na tela da carreira
+  careerPlay: null, // { tierId, songId, diff } que está tocando
+  encoreNext: null, // bis que acabou de ser liberado
+  starting: false,
 };
 window.GV = app; // ajuda na depuração pelo console
 
@@ -48,10 +54,17 @@ window.GV = app; // ajuda na depuração pelo console
 ['pointerdown', 'keydown'].forEach((ev) => window.addEventListener(ev, () => audio.ensure(), { capture: true }));
 
 function show(id) {
-  document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
+  $$('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
+  if (id === 'screen-home' && !matchMedia('(pointer: coarse)').matches) setTimeout(() => ($('.menu-item.focus') || $('.menu-item'))?.focus(), 30);
 }
 function currentScreen() {
-  return document.querySelector('.screen.active')?.id;
+  return $('.screen.active')?.id;
+}
+
+/** Classes do body que escondem/mostram partes da sala: treino/carreira (solo) e banda contra banda (bands). */
+function setBodyMode() {
+  document.body.classList.toggle('solo', app.mode === 'solo' || app.mode === 'career');
+  document.body.classList.toggle('bands', app.mode === 'online' && app.room?.mode === 'bands');
 }
 
 let toastTimer;
@@ -88,13 +101,64 @@ function setUrlRoom(code) {
   history.replaceState(null, '', url);
 }
 
-// ================================================================ início
+// ================================================================ menu principal
+$('#main-menu').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-go]');
+  if (b) go(b.dataset.go);
+});
+$('#main-menu').addEventListener('focusin', (e) => {
+  $$('.menu-item').forEach((b) => b.classList.toggle('focus', b === e.target.closest('.menu-item')));
+});
+
+function go(where) {
+  if (where === 'career') openCareer();
+  else if (where === 'practice') openPractice();
+  else if (where === 'multi') openMulti();
+  else if (where === 'settings') openModal('#modal-settings');
+}
+
+function goHome() {
+  stopPreview();
+  app.mode = null;
+  setBodyMode();
+  show('screen-home');
+}
+
+$$('[data-back]').forEach((b) => (b.onclick = goHome));
+
+// setas e Esc nos menus (Enter "clica" no botão em foco)
+window.addEventListener('keydown', (e) => {
+  if (listening || $('.modal:not(.hidden)')) return;
+  const scr = currentScreen();
+  if (e.target.matches?.('input, select, textarea')) return;
+  if (scr === 'screen-home' && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) {
+    e.preventDefault();
+    const items = [...$$('.menu-item')];
+    const k = items.indexOf(document.activeElement);
+    const next = k < 0 ? 0 : (k + (e.code === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+    items[next].focus();
+  } else if (e.code === 'Escape' && (scr === 'screen-career' || scr === 'screen-multi')) {
+    e.preventDefault();
+    goHome();
+  }
+});
+
+// ================================================================ perfil (nome e cor)
 const nameInput = $('#name');
 nameInput.value = settings.name;
 nameInput.addEventListener('input', () => {
   settings.name = nameInput.value.trim();
   saveSettings(settings);
+  renderNames();
 });
+
+function renderNames() {
+  const n = settings.name || 'Vilão';
+  $$('#home-name, [data-name]').forEach((el) => {
+    el.textContent = n;
+    el.style.setProperty('--c', settings.color);
+  });
+}
 
 function renderColors() {
   $('#colors').innerHTML = COLORS.map((c) => `<button data-color="${c}" class="${c === settings.color ? 'sel' : ''}" style="background:${c}" aria-label="Cor ${c}"></button>`).join('');
@@ -105,16 +169,76 @@ $('#colors').addEventListener('click', (e) => {
   settings.color = b.dataset.color;
   saveSettings(settings);
   renderColors();
+  renderNames();
 });
 renderColors();
+renderNames();
+
+$$('[data-profile]').forEach(
+  (b) =>
+    (b.onclick = () => {
+      openModal('#modal-settings');
+      setTimeout(() => nameInput.focus(), 50);
+    }),
+);
 
 function ensureName() {
   if (!settings.name) {
     settings.name = `Vilão ${10 + Math.floor(Math.random() * 90)}`;
     nameInput.value = settings.name;
+    renderNames();
   }
   saveSettings(settings);
 }
+
+// ================================================================ músicas enviadas
+function loadLibrary() {
+  refreshLibrary().catch(() => {});
+}
+onLibraryChange(() => {
+  document.body.classList.toggle('is-admin', isAdmin());
+  const scr = currentScreen();
+  if (scr === 'screen-room' && (app.mode === 'solo' || app.room)) renderRoom();
+  if (scr === 'screen-career') renderCareer();
+});
+document.body.classList.toggle('is-admin', isAdmin());
+checkAdmin();
+
+/** Começa a baixar uma música enviada (se ainda não baixou). Erros aparecem no painel da música. */
+function prefetch(sel) {
+  if (!isUpload(sel?.id)) return;
+  const st = uploadStatus(sel.id);
+  if (st.state === 'idle') ensureLoaded(sel.id, audio.ensure()).catch(() => {});
+}
+
+// ================================================================ treino
+function openPractice() {
+  ensureName();
+  app.mode = 'solo';
+  app.room = null;
+  setBodyMode();
+  show('screen-room');
+  renderRoom();
+  loadLibrary();
+}
+
+// ================================================================ multiplayer
+function openMulti() {
+  ensureName();
+  renderMulti();
+  show('screen-multi');
+}
+
+function renderMulti() {
+  $$('#multi-format [data-size]').forEach((b) => b.classList.toggle('sel', +b.dataset.size === settings.bandSize));
+}
+$('#multi-format').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-size]');
+  if (!b) return;
+  settings.bandSize = +b.dataset.size;
+  saveSettings(settings);
+  renderMulti();
+});
 
 async function goOnline() {
   ensureName();
@@ -123,14 +247,16 @@ async function goOnline() {
   net.send('hello', { name: settings.name, color: settings.color, difficulty: app.diff });
 }
 
-$('#btn-create').onclick = async () => {
+async function createRoom(opts) {
   try {
     await goOnline();
-    net.send('create');
+    net.send('create', opts);
   } catch {
     toast('Não consegui conectar ao servidor. Ele está rodando? (npm start)');
   }
-};
+}
+$('#btn-create-ffa').onclick = () => createRoom({ mode: 'ffa' });
+$('#btn-create-bands').onclick = () => createRoom({ mode: 'bands', teamSize: settings.bandSize });
 
 async function joinCode() {
   const code = $('#join-code').value.trim().toUpperCase();
@@ -146,50 +272,23 @@ $('#btn-join').onclick = joinCode;
 $('#join-code').addEventListener('keydown', (e) => e.key === 'Enter' && joinCode());
 $('#join-code').addEventListener('input', (e) => (e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, '')));
 
-$('#btn-solo').onclick = () => {
-  ensureName();
-  app.mode = 'solo';
-  app.room = null;
-  document.body.classList.add('solo');
-  show('screen-room');
-  renderRoom();
-  loadLibrary();
-};
-
-// ================================================================ músicas enviadas (MP3)
-function loadLibrary() {
-  refreshLibrary().catch(() => {});
-}
-onLibraryChange(() => {
-  document.body.classList.toggle('is-admin', isAdmin());
-  if (currentScreen() === 'screen-room' && (app.mode === 'solo' || app.room)) renderRoom();
-  if (!$('#modal-admin').classList.contains('hidden')) renderAdmin();
-});
-document.body.classList.toggle('is-admin', isAdmin());
-checkAdmin();
-
-/** Começa a baixar uma música enviada (se ainda não baixou). Erros aparecem no painel da música. */
-function prefetch(sel) {
-  if (!isUpload(sel?.id)) return;
-  const st = uploadStatus(sel.id);
-  if (st.state === 'idle') ensureLoaded(sel.id, audio.ensure()).catch(() => {});
-}
-
 const invited = new URLSearchParams(location.search).get('sala');
 if (invited) {
   $('#join-code').value = invited.toUpperCase().slice(0, 4);
-  setTimeout(() => toast(`Convite para a sala ${invited.toUpperCase()}: escolha seu nome e clique em “Entrar na sala”.`, 5000), 300);
-}
+  renderMulti();
+  show('screen-multi');
+  setTimeout(() => toast(`Convite para a sala ${invited.toUpperCase()}: confira seu nome e clique em “Entrar”.`, 5000), 300);
+} else show('screen-home');
 
 // ================================================================ rede
 net.on('room', (m) => {
   app.room = m;
   app.mode = 'online';
-  document.body.classList.remove('solo');
+  setBodyMode();
   setUrlRoom(m.code);
   const me = m.players.find((p) => p.id === app.myId);
   if (me && DIFFS[me.difficulty]) app.diff = me.difficulty;
-  if (currentScreen() === 'screen-home') {
+  if (['screen-home', 'screen-multi', 'screen-career'].includes(currentScreen())) {
     show('screen-room');
     loadLibrary();
   }
@@ -207,8 +306,10 @@ net.on('close', () => {
   app.game = null;
   app.mode = null;
   app.room = null;
+  setBodyMode();
   setUrlRoom(null);
-  show('screen-home');
+  $('#pause').classList.add('hidden');
+  show('screen-multi');
   toast('A conexão com o servidor caiu.');
 });
 
@@ -230,46 +331,72 @@ function handleFeed(m) {
   }
 }
 
-// ================================================================ sala
+// ================================================================ sala (treino e online)
 function isHost() {
   return app.mode !== 'online' || app.room?.hostId === app.myId;
 }
 function currentSel() {
   return app.mode === 'online' ? app.room.song : app.sel;
 }
+function myPlayer() {
+  return app.mode === 'online' ? app.room?.players.find((p) => p.id === app.myId) : null;
+}
+const bandCount = (r, team) => r.players.filter((p) => p.team === team).length;
+
+/** Na banda, quem já toca cada instrumento (só vale se a música tem instrumentos para todos da banda). */
+function takenInBand(song, me) {
+  const r = app.room;
+  const taken = new Map();
+  if (app.mode !== 'online' || r?.mode !== 'bands' || !me || !song) return taken;
+  const mates = r.players.filter((p) => p.team === me.team);
+  if (partsOf(song).length < mates.length) return taken;
+  for (const p of mates) if (p.id !== me.id) taken.set(p.instrument, p.name);
+  return taken;
+}
+
+function playerItem(p, r, multi) {
+  const online = app.mode === 'online';
+  const tags = [];
+  if (online && p.id === r.hostId) tags.push('<span class="badge host">👑 líder</span>');
+  if (multi && PART_LABEL[p.instrument]) tags.push(`<span class="badge inst">${PART_LABEL[p.instrument]}</span>`);
+  tags.push(`<span class="badge diff-${p.difficulty}">${DIFFS[p.difficulty]?.label || ''}</span>`);
+  if (online && p.id !== r.hostId) tags.push(`<span class="badge ${p.ready ? 'ready' : ''}">${p.ready ? 'pronto' : 'esperando'}</span>`);
+  if (online && p.inGame) tags.push('<span class="badge">tocando</span>');
+  const you = p.id === app.myId || p.id === 'me' ? ' <span class="me">(você)</span>' : '';
+  return `<li><span class="dot" style="color:${p.color};background:${p.color}"></span><span class="pname">${esc(p.name)}${you}</span>${tags.join('')}</li>`;
+}
 
 function renderRoom() {
   const online = app.mode === 'online';
   const r = app.room;
+  const bands = online && r.mode === 'bands';
   const host = isHost();
-  // solo sem música escolhida (ou a escolhida foi apagada): fica com a enviada mais recentemente
+  setBodyMode();
+  // treino sem música escolhida (ou a escolhida foi apagada): fica com a enviada mais recentemente
   if (!online && libraryIds().length && !libraryIds().includes(app.sel?.id)) app.sel = { id: libraryIds()[0], seed: 0 };
   const sel = currentSel();
-  const me = online ? r.players.find((p) => p.id === app.myId) : null;
+  const me = myPlayer();
 
   // jogadores
   const selSong = getSong(sel); // null = nenhuma música escolhida
   const multi = !!selSong && partsOf(selSong).length > 1;
-  const list = online ? r.players : [{ id: 'me', name: settings.name, color: settings.color, difficulty: app.diff, instrument: selSong ? pickPart(selSong, settings.instrument || app.part) : app.part }];
-  $('#players').innerHTML = list
-    .map((p) => {
-      const tags = [];
-      if (online && p.id === r.hostId) tags.push('<span class="badge host">👑 líder</span>');
-      if (multi && PART_LABEL[p.instrument]) tags.push(`<span class="badge">${PART_LABEL[p.instrument]}</span>`);
-      tags.push(`<span class="badge diff-${p.difficulty}">${DIFFS[p.difficulty]?.label || ''}</span>`);
-      if (online && p.id !== r.hostId) tags.push(`<span class="badge ${p.ready ? 'ready' : ''}">${p.ready ? 'pronto' : 'esperando'}</span>`);
-      if (online && p.inGame) tags.push('<span class="badge">tocando</span>');
-      const you = p.id === app.myId || p.id === 'me' ? ' <span class="me">(você)</span>' : '';
-      return `<li><span class="dot" style="color:${p.color};background:${p.color}"></span><span class="pname">${esc(p.name)}${you}</span>${tags.join('')}</li>`;
-    })
-    .join('');
-  $('#player-count').textContent = online ? `${r.players.length}/8` : '';
-  if (online) {
-    $('#share-hint').innerHTML = app.lanUrl
-      ? `Mande o convite para os amigos. Na mesma rede eles também podem abrir <b>${esc(app.lanUrl)}</b> e digitar o código <b>${r.code}</b>.`
-      : 'Mande o código ou o convite para seus amigos. Cabem até 8 vilões por sala.';
+  if (bands) renderBands(r, me, multi);
+  else {
+    const list = online ? r.players : [{ id: 'me', name: settings.name, color: settings.color, difficulty: app.diff, instrument: selSong ? pickPart(selSong, settings.instrument || app.part) : app.part }];
+    $('#players').innerHTML = list.map((p) => playerItem(p, r, multi)).join('');
   }
-  if (online) $('#room-code').textContent = r.code;
+  $('#player-count').textContent = online ? `${r.players.length}/${r.capacity || 8}` : '';
+  if (online) {
+    $('#room-kind').textContent = bands ? `Bandas ${r.teamSize}x${r.teamSize}` : 'Sala aberta';
+    const room = bands ? `Cabem ${r.capacity} pessoas (${r.teamSize} por banda).` : 'Cabem até 8 vilões por sala.';
+    $('#share-hint').innerHTML = app.lanUrl
+      ? `Mande o convite para os amigos. Na mesma rede eles também podem abrir <b>${esc(app.lanUrl)}</b> e digitar o código <b>${r.code}</b>. ${room}`
+      : `Mande o código ou o convite para seus amigos. ${room}`;
+    $('#room-code').textContent = r.code;
+    $('#battle-desc').textContent = bands
+      ? 'Ativar o Poder Vilão lança um ataque em quem lidera a banda rival: Névoa, Tremor, Turbo ou Espelho. Quem deixar a plateia zerar é eliminado; se a banda inteira cair, ela perde.'
+      : 'Ativar o Poder Vilão lança um ataque em quem está na liderança: Névoa, Tremor, Turbo ou Espelho. Se a plateia te vaiar até zerar, você é eliminado.';
+  }
   $('#battle-toggle').checked = !!r?.battle;
   $('#battle-toggle').disabled = !host;
   $('#song-host-hint').textContent = online ? (host ? '(você escolhe)' : '(o líder escolhe)') : '';
@@ -310,13 +437,26 @@ function renderRoom() {
     startBtn.classList.toggle('hidden', !host);
     startBtn.textContent = 'Começar!';
     const waiting = r.players.filter((p) => p.id !== r.hostId && !p.ready);
-    startBtn.disabled = r.state !== 'lobby' || waiting.length > 0 || pending || noSong;
+    const [a, b] = TEAMS.map((t) => bandCount(r, t));
+    const bandsBad = bands && (!a || !b || a !== b);
+    startBtn.disabled = r.state !== 'lobby' || waiting.length > 0 || pending || noSong || bandsBad;
     let hint;
     if (r.state !== 'lobby') hint = 'Tem uma partida rolando. Você entra na próxima.';
     else if (noSong) hint = !libraryIds().length ? 'Sem música no servidor ainda.' : host ? 'Escolha uma música para começar.' : 'Esperando o líder escolher a música…';
     else if (pending) hint = 'Esperando a música terminar de baixar…';
-    else if (host) hint = r.players.length === 1 ? 'Você está sozinho na sala. Mande o código pros amigos ou comece assim mesmo.' : waiting.length ? `Esperando: ${waiting.map((p) => p.name).join(', ')}.` : 'Todo mundo pronto. Solta o som!';
-    else hint = me?.ready ? 'Esperando o líder começar…' : 'Escolha a dificuldade e clique em “Estou pronto!”.';
+    else if (host && bands && (!a || !b)) hint = 'Cada banda precisa de pelo menos uma pessoa. Mande o código para os amigos.';
+    else if (host && bands && a !== b) hint = `As bandas estão desiguais (${a} x ${b}). Alguém precisa trocar de banda.`;
+    else if (host)
+      hint =
+        r.players.length === 1
+          ? 'Você está sozinho na sala. Mande o código pros amigos ou comece assim mesmo.'
+          : waiting.length
+            ? `Esperando: ${waiting.map((p) => p.name).join(', ')}.`
+            : bands
+              ? `${a} x ${b}: as duas bandas estão prontas. Solta o som!`
+              : 'Todo mundo pronto. Solta o som!';
+    else if (me?.ready) hint = 'Esperando o líder começar…';
+    else hint = bands ? 'Escolha um instrumento que ninguém da sua banda está tocando e clique em “Estou pronto!”.' : 'Escolha a dificuldade e clique em “Estou pronto!”.';
     $('#start-hint').textContent = hint;
   } else {
     startBtn.classList.remove('hidden');
@@ -326,6 +466,35 @@ function renderRoom() {
   }
 }
 
+/** As duas bandas da sala, com as vagas livres e o botão para trocar de banda. */
+function renderBands(r, me, multi) {
+  const lobby = r.state === 'lobby';
+  $('#bands').innerHTML = TEAMS.map((team) => {
+    const members = r.players.filter((p) => p.team === team);
+    const mine = me?.team === team;
+    const slots = Math.max(0, r.teamSize - members.length);
+    const join = !mine && lobby && slots > 0 ? `<button class="btn small" data-team="${team}">Entrar nesta banda</button>` : '';
+    return `<div class="band band-${team} ${mine ? 'mine' : ''}" style="--band:${BAND_COLORS[team]}">
+      <div class="band-head"><span class="band-dot"></span><b>${esc(r.bandNames?.[team] || `Banda ${team}`)}</b>${mine ? '<span class="badge">sua banda</span>' : ''}<small>${members.length}/${r.teamSize}</small></div>
+      <ul class="players">${members.map((p) => playerItem(p, r, multi)).join('')}${'<li class="slot">vaga livre</li>'.repeat(slots)}</ul>
+      ${join}
+    </div>`;
+  }).join('');
+  const host = isHost();
+  $('#room-format').innerHTML = [2, 3, 4]
+    .map((n) => `<button data-size="${n}" class="${n === r.teamSize ? 'sel' : ''}" ${host && lobby ? '' : 'disabled'}>${n}x${n}</button>`)
+    .join('');
+}
+
+$('#bands').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-team]');
+  if (b) net.send('setTeam', { team: b.dataset.team });
+});
+$('#room-format').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-size]');
+  if (b && !b.disabled && isHost()) net.send('setFormat', { teamSize: +b.dataset.size });
+});
+
 const artistLine = (song) => (song.artist ? `<span class="muted">${esc(song.artist)}</span><br>` : '');
 
 /** Que peça da bateria é cada cor (com menos cores, as peças parecidas dividem a mesma; ver chart.js). */
@@ -333,6 +502,18 @@ function drumLegend(lanes) {
   const names = { 5: ['bumbo', 'caixa', 'chimbal', 'tons', 'pratos'], 4: ['bumbo', 'caixa', 'chimbal e pratos', 'tons'], 3: ['bumbo', 'caixa e tons', 'chimbal e pratos'] }[lanes];
   const colors = ['verde', 'vermelho', 'amarelo', 'azul', 'laranja'];
   return names.map((n, i) => `${colors[i]} ${n}`).join(' · ');
+}
+
+/** Botões dos instrumentos de uma música (os ocupados por colegas de banda ficam travados). */
+function partButtons(song, current, { locked = false, taken = new Map() } = {}) {
+  const parts = partsOf(song);
+  return parts
+    .map((k) => {
+      const who = k !== current ? taken.get(k) : null;
+      const off = locked || !!who;
+      return `<button data-part="${k}" class="${k === current ? 'sel' : ''}" ${off ? 'disabled' : ''} ${who ? `title="${esc(who)} já toca esse"` : ''}>${PART_LABEL[k]}<span class="stars">${who ? esc(who) : stars(song.parts[k].stars || 0)}</span></button>`;
+    })
+    .join('');
 }
 
 /** "Seu instrumento": só aparece quando a música tem mais de um instrumento tocável. */
@@ -344,11 +525,12 @@ function renderParts(song, me) {
   }
   const parts = partsOf(song);
   const want = settings.instrument || 'full';
+  const taken = takenInBand(song, me);
   if (app.mode === 'online') {
     app.part = me?.instrument || 'guitar';
-    // a música nova tem o instrumento que o jogador prefere? pede para o servidor trocar (uma vez só)
-    const req = `${songKey(app.room.song)}:${want}`;
-    if (app.room.state === 'lobby' && !song.pending && app.part !== want && parts.includes(want) && app.partReq !== req) {
+    // a música nova tem o instrumento que o jogador prefere (e ninguém da banda toca)? pede para o servidor trocar (uma vez só)
+    const req = `${songKey(app.room.song)}:${want}:${me?.team || ''}`;
+    if (app.room.state === 'lobby' && !song.pending && app.part !== want && parts.includes(want) && !taken.has(want) && app.partReq !== req) {
       app.partReq = req;
       net.send('setInstrument', { instrument: want });
     }
@@ -357,9 +539,7 @@ function renderParts(song, me) {
   if (parts.length < 2) return;
   const locked = app.mode === 'online' && app.room?.state !== 'lobby';
   $('#parts').style.gridTemplateColumns = `repeat(${parts.length}, 1fr)`;
-  $('#parts').innerHTML = parts
-    .map((k) => `<button data-part="${k}" class="${k === app.part ? 'sel' : ''}" ${locked ? 'disabled' : ''}>${PART_LABEL[k]}<span class="stars">${stars(song.parts[k].stars || 0)}</span></button>`)
-    .join('');
+  $('#parts').innerHTML = partButtons(song, app.part, { locked, taken });
 }
 
 $('#parts').addEventListener('click', (e) => {
@@ -369,7 +549,7 @@ $('#parts').addEventListener('click', (e) => {
   settings.instrument = app.part;
   saveSettings(settings);
   if (app.mode === 'online') {
-    app.partReq = `${songKey(app.room.song)}:${app.part}`;
+    app.partReq = `${songKey(app.room.song)}:${app.part}:${myPlayer()?.team || ''}`;
     net.send('setInstrument', { instrument: app.part });
   }
   renderRoom();
@@ -380,7 +560,7 @@ function emptyLibraryMsg() {
   const st = libraryState();
   if (st === 'error') return 'Não consegui buscar as músicas no servidor. <button class="link" data-retry-list>tentar de novo</button>';
   if (st !== 'ready') return 'Carregando as músicas…';
-  return isAdmin() ? 'Nenhuma música enviada ainda. Envie a primeira com o botão abaixo.' : 'Nenhuma música enviada ainda. Peça para o admin enviar uma.';
+  return isAdmin() ? 'Nenhuma música enviada ainda. Envie a primeira no <a class="link" href="admin" target="_blank">painel do admin</a>.' : 'Nenhuma música enviada ainda. Peça para o admin enviar uma.';
 }
 
 /** Lista de músicas: só as enviadas pelo admin, da mais nova para a mais velha. */
@@ -423,6 +603,7 @@ $('#song-info').addEventListener('click', (e) => {
 
 $('#songs').addEventListener('click', (e) => {
   if (e.target.closest('[data-retry-list]')) return loadLibrary();
+  if (e.target.closest('a')) return;
   const play = e.target.closest('[data-play]');
   if (play) {
     togglePreview(app.songItems[+play.dataset.play]);
@@ -442,13 +623,19 @@ function pickSong(sel) {
   }
 }
 
+function rerenderLists() {
+  const scr = currentScreen();
+  if (scr === 'screen-room' && (app.mode === 'solo' || app.room)) renderSongs(currentSel(), isHost());
+  if (scr === 'screen-career') renderCareer();
+}
+
 function togglePreview(sel) {
   const key = songKey(sel);
   clearTimeout(app.previewTimer);
   if (app.previewing === key) {
     stopPreview();
   } else if (getSong(sel).pending) {
-    // música enviada que ainda não baixou: baixa e toca a prévia em seguida
+    // música que ainda não baixou: baixa e toca a prévia em seguida
     app.previewing = key;
     ensureLoaded(sel.id, audio.ensure())
       .then(() => {
@@ -465,14 +652,14 @@ function togglePreview(sel) {
     app.previewing = key;
     app.previewTimer = setTimeout(stopPreview, 12500);
   }
-  if (currentScreen() === 'screen-room') renderSongs(currentSel(), isHost());
+  rerenderLists();
 }
 
 function stopPreview() {
   clearTimeout(app.previewTimer);
   if (app.previewing) audio.stopSong(0.2);
   app.previewing = null;
-  if (currentScreen() === 'screen-room' && (app.mode === 'solo' || app.room)) renderSongs(currentSel(), isHost());
+  rerenderLists();
 }
 
 function renderDiffs() {
@@ -493,7 +680,7 @@ $('#diffs').addEventListener('click', (e) => {
 $('#battle-toggle').onchange = (e) => net.send('setBattle', { on: e.target.checked });
 
 $('#btn-ready').onclick = () => {
-  const me = app.room?.players.find((p) => p.id === app.myId);
+  const me = myPlayer();
   net.send('ready', { ready: !me?.ready });
 };
 
@@ -504,16 +691,22 @@ $('#btn-start').onclick = () => {
   else startSolo();
 };
 
+function leaveOnline() {
+  net.send('leave');
+  net.close();
+  setUrlRoom(null);
+  app.mode = null;
+  app.room = null;
+  setBodyMode();
+}
+
 $('#btn-leave').onclick = () => {
   stopPreview();
   if (app.mode === 'online') {
-    net.send('leave');
-    net.close();
-    setUrlRoom(null);
-  }
-  app.mode = null;
-  app.room = null;
-  show('screen-home');
+    leaveOnline();
+    renderMulti();
+    show('screen-multi');
+  } else goHome();
 };
 
 $('#btn-copy').onclick = async () => {
@@ -526,8 +719,208 @@ $('#btn-copy').onclick = async () => {
   }
 };
 
+// ================================================================ modo carreira
+const available = (id) => !!libraryMeta(id);
+
+function openCareer() {
+  ensureName();
+  stopPreview();
+  app.mode = 'career';
+  app.room = null;
+  setBodyMode();
+  show('screen-career');
+  renderCareer();
+  fetchCareer()
+    .catch(() => {})
+    .finally(() => renderCareer());
+  loadLibrary();
+}
+
+function careerViewNow() {
+  return careerView(careerConfig(), app.careerDiff, available);
+}
+
+function renderCareer() {
+  const cfg = careerConfig();
+  const cst = careerState();
+  const lst = libraryState();
+  const tiersEl = $('#career-tiers');
+  const detail = $('#career-detail');
+  if (!cfg || lst !== 'ready') {
+    const err = cst === 'error' || lst === 'error';
+    tiersEl.innerHTML = `<div class="panel career-empty">${err ? 'Não consegui buscar a carreira no servidor. <button class="link" data-retry-career>tentar de novo</button>' : 'Carregando a carreira…'}</div>`;
+    detail.innerHTML = '';
+    $('#career-diffs').innerHTML = '';
+    return;
+  }
+  const view = careerViewNow();
+  // sem etapas: só o aviso, sem a escolha de dificuldade nem o painel da música
+  $('.career-diff-box').classList.toggle('hidden', !view.total);
+  $('.career-side').classList.toggle('hidden', !view.total);
+  $('.career-grid').classList.toggle('single', !view.total);
+  $('#career-name').textContent = cfg.name || 'Carreira';
+  $('#career-total').innerHTML = view.total
+    ? `<span class="big">${view.done}/${view.total}</span> etapas<br><span class="stars">★</span> ${view.stars}/${view.maxStars}`
+    : '';
+  $('#career-diffs').innerHTML = DIFF_ORDER.map((d) => {
+    const v = careerView(cfg, d, available);
+    return `<button data-cdiff="${d}" class="${d === app.careerDiff ? 'sel' : ''}">${DIFFS[d].label}<small>${v.total ? (v.finished ? '🏆 completa' : `${v.done}/${v.total} etapas`) : '—'}</small></button>`;
+  }).join('');
+  const need = minStarsOf(cfg);
+  $('#career-rule').textContent =
+    need > 1
+      ? `Para uma música contar, termine sem ser vaiado e com pelo menos ${need} estrelas. O progresso é guardado neste navegador, separado por dificuldade.`
+      : 'Para uma música contar, termine sem ser vaiado. O progresso é guardado neste navegador, separado por dificuldade.';
+
+  if (!view.total) {
+    tiersEl.innerHTML = `<div class="panel career-empty"><b>A carreira ainda não foi montada.</b><br>${
+      isAdmin()
+        ? 'Monte as etapas no <a class="link" href="admin#carreira" target="_blank">painel do admin</a>.'
+        : 'Peça para o admin montar as etapas no painel do admin. Enquanto isso, dá para jogar no Treino.'
+    }</div>`;
+    detail.innerHTML = '';
+    return;
+  }
+
+  // música escolhida: a que o jogador clicou, senão a próxima a tocar
+  if (!app.careerSel || !findSong(view, app.careerSel.tierId, app.careerSel.songId)) {
+    const t0 = view.tiers[0];
+    app.careerSel = nextUp(view) || { tierId: t0.id, songId: (t0.songs[0] || t0.encore).id };
+  }
+  const sel = app.careerSel;
+  const songRow = (t, s) => {
+    const meta = libraryMeta(s.id) || {};
+    const on = sel.tierId === t.id && sel.songId === s.id;
+    return `<li class="tsong ${on ? 'sel' : ''} ${s.passed ? 'passed' : ''} ${s.encore ? 'encore' : ''}" data-tier="${t.id}" data-song="${s.id}" tabindex="0">
+      <span class="ts-check">${s.encore ? 'BIS' : s.passed ? '✓' : '•'}</span>
+      <span class="ts-title">${esc(meta.title || 'Música')}<small>${esc(meta.artist || 'Artista desconhecido')}</small></span>
+      <span class="ts-stars">${stars(s.res?.stars || 0)}</span>
+    </li>`;
+  };
+  tiersEl.innerHTML = view.tiers
+    .map((t) => {
+      const head = `<header class="tier-head">
+        <span class="tier-num">${t.number}</span>
+        <div class="tier-name"><b>${esc(t.name)}</b>${t.venue ? `<small>📍 ${esc(t.venue)}</small>` : ''}</div>
+        ${!t.unlocked ? '<span class="tier-lock">🔒</span>' : t.complete ? '<span class="tier-done">✓ Concluída</span>' : `<span class="tier-prog">${t.passCount}/${t.required}</span>`}
+      </header>`;
+      if (!t.unlocked) {
+        const n = t.songs.length;
+        return `<section class="tier locked">${head}<p class="tier-msg">Termine a etapa ${t.number - 1} para liberar · ${n} ${n === 1 ? 'música' : 'músicas'}${t.encore ? ' + bis' : ''}</p></section>`;
+      }
+      const enc = !t.encore
+        ? ''
+        : t.encoreOpen
+          ? songRow(t, t.encore)
+          : `<li class="tsong encore locked"><span class="ts-check">🔒</span><span class="ts-title">Bis<small>Passe em ${t.required} ${t.required === 1 ? 'música' : 'músicas'} desta etapa para a plateia pedir bis</small></span></li>`;
+      const reqLine = t.encore
+        ? `Passe em ${t.required} de ${t.songs.length} para liberar o bis; passe no bis para abrir a próxima etapa.`
+        : `Passe em ${t.required} de ${t.songs.length} para abrir a próxima etapa.`;
+      return `<section class="tier ${t.complete ? 'complete' : ''}">${head}<ol class="tier-songs">${t.songs.map((s) => songRow(t, s)).join('')}${enc}</ol><p class="tier-msg">${t.songs.length ? reqLine : ''} <span class="stars">★</span> ${t.stars}/${t.maxStars}</p></section>`;
+    })
+    .join('');
+  renderCareerDetail(view);
+}
+
+function renderCareerDetail(view) {
+  const detail = $('#career-detail');
+  const found = findSong(view, app.careerSel.tierId, app.careerSel.songId);
+  if (!found) {
+    detail.innerHTML = '';
+    return;
+  }
+  const { tier, row } = found;
+  const sel = { id: row.id, seed: 0 };
+  prefetch(sel);
+  const song = getSong(sel);
+  const st = uploadStatus(row.id);
+  const part = pickPart(song, settings.instrument || 'full');
+  const parts = partsOf(song);
+  const status = song.pending
+    ? st.state === 'error'
+      ? `<p class="up-error">⚠️ ${esc(st.error || 'Não consegui baixar a música.')} <button class="link" data-retry-song="${row.id}">tentar de novo</button></p>`
+      : `<p class="hint">Baixando a música… ${Math.round(st.progress * 100)}%</p>`
+    : '';
+  const notes = song.pending ? '' : ` · ${buildChart(song, app.careerDiff, part).total} notas`;
+  detail.innerHTML = `
+    <span class="kicker">Etapa ${tier.number} · ${esc(tier.name)}${row.encore ? ' · BIS' : ''}</span>
+    <h3 class="cd-title">${esc(song.title)}</h3>
+    <p class="muted">${esc(song.artist || 'Artista desconhecido')}</p>
+    <p class="cd-meta">${song.bpm} BPM · ${formatTime(song.duration)}${notes} no ${DIFFS[app.careerDiff].label}<br>Dificuldade da música: <span class="stars">${stars(song.parts?.[part]?.stars || song.stars || 0)}</span></p>
+    ${parts.length > 1 ? `<div class="field"><span>Seu instrumento</span><div class="seg cd-parts" style="grid-template-columns:repeat(${parts.length},1fr)">${partButtons(song, part)}</div></div>` : ''}
+    <div class="cd-best">${row.res ? `Sua melhor: <span class="stars">${stars(row.res.stars)}</span> · ${Number(row.res.score).toLocaleString('pt-BR')} pontos` : 'Você ainda não passou nesta música.'}</div>
+    ${status}
+    <button id="btn-career-play" class="btn primary big" ${song.pending || app.starting ? 'disabled' : ''}>${row.encore ? 'Tocar o bis!' : 'Tocar!'}</button>
+    <p class="hint">Teclas: ${settings.keys.slice(0, DIFFS[app.careerDiff].lanes).map(keyLabel).join(' ')} · Poder Vilão: ${keyLabel(settings.powerKey)}</p>`;
+}
+
+$('#career-diffs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cdiff]');
+  if (!b) return;
+  app.careerDiff = b.dataset.cdiff;
+  settings.careerDiff = app.careerDiff;
+  saveSettings(settings);
+  app.careerSel = null;
+  renderCareer();
+});
+
+function pickCareerSong(li) {
+  app.careerSel = { tierId: li.dataset.tier, songId: li.dataset.song };
+  stopPreview();
+  renderCareer();
+  // na tela estreita o painel da música fica embaixo das etapas: rola até ele
+  if (matchMedia('(max-width: 900px)').matches) $('.career-side').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+$('#career-tiers').addEventListener('click', (e) => {
+  if (e.target.closest('[data-retry-career]')) return openCareer();
+  const li = e.target.closest('li[data-song]');
+  if (li) pickCareerSong(li);
+});
+$('#career-tiers').addEventListener('keydown', (e) => {
+  const li = e.target.closest('li[data-song]');
+  if (li && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    pickCareerSong(li);
+    $('#btn-career-play')?.focus();
+  }
+});
+$('#career-detail').addEventListener('click', (e) => {
+  const retry = e.target.closest('[data-retry-song]');
+  if (retry) return ensureLoaded(retry.dataset.retrySong, audio.ensure()).catch(() => {});
+  const b = e.target.closest('[data-part]');
+  if (b && !b.disabled) {
+    settings.instrument = b.dataset.part;
+    saveSettings(settings);
+    return renderCareer();
+  }
+  if (e.target.closest('#btn-career-play')) startCareerSong(app.careerSel.tierId, app.careerSel.songId);
+});
+
+async function startCareerSong(tierId, songId) {
+  const cfg = careerConfig();
+  if (!cfg || app.starting) return;
+  const found = findSong(careerView(cfg, app.careerDiff, available), tierId, songId);
+  if (!found) return toast('Essa música ainda não está liberada.');
+  app.starting = true;
+  try {
+    const song = await ensureLoaded(songId, audio.ensure());
+    app.mode = 'career';
+    setBodyMode();
+    app.careerPlay = { tierId, songId, diff: app.careerDiff };
+    app.careerSel = { tierId, songId };
+    const part = pickPart(song, settings.instrument || 'full');
+    const chart = buildChart(song, app.careerDiff, part);
+    const ctx = audio.ensure();
+    launchGame({ song, chart, part, mode: 'solo', allowNoFail: false, opponents: [], battle: false, startCtx: ctx.currentTime + 3.2 });
+  } catch (err) {
+    toast(`Não deu para baixar a música: ${err.message}`);
+  } finally {
+    app.starting = false;
+  }
+}
+
 // ================================================================ partida
-function launchGame({ song, chart, part, mode, opponents, battle, startCtx }) {
+function launchGame({ song, chart, part, mode, opponents, battle, bands = null, allowNoFail = true, startCtx }) {
   stopPreview();
   app.game?.destroy();
   show('screen-game');
@@ -540,9 +933,11 @@ function launchGame({ song, chart, part, mode, opponents, battle, startCtx }) {
     part,
     settings,
     mode,
+    allowNoFail,
     me: { id: app.myId, name: settings.name, color: settings.color },
     opponents,
     battle,
+    bands,
     net,
     onFinish: (stats) => onGameFinish(stats, song),
     onEscape: () => togglePause(),
@@ -556,6 +951,8 @@ function launchGame({ song, chart, part, mode, opponents, battle, startCtx }) {
 function startSolo() {
   const song = getSong(app.sel);
   if (!song || song.pending) return;
+  app.mode = 'solo';
+  setBodyMode();
   const part = pickPart(song, app.part);
   const chart = buildChart(song, app.diff, part);
   const ctx = audio.ensure();
@@ -578,19 +975,22 @@ async function startOnline(m) {
   const part = pickPart(song, me.instrument);
   const chart = buildChart(song, me.difficulty, part);
   const opponents = m.roster.filter((p) => p.id !== app.myId).map((p) => ({ ...p, chart: buildChart(song, p.difficulty, p.instrument) }));
+  const bands = m.mode === 'bands' ? { myTeam: me.team, names: m.bandNames || {} } : null;
   const ctx = audio.ensure();
   const delay = (m.startAt - net.offset - Date.now()) / 1000;
-  launchGame({ song, chart, part, mode: 'online', opponents, battle: m.battle, startCtx: ctx.currentTime + delay });
+  launchGame({ song, chart, part, mode: 'online', opponents, battle: m.battle, bands, startCtx: ctx.currentTime + delay });
 }
 
 function onGameFinish(stats, song) {
-  if (app.mode !== 'solo') return; // online: espera o resultado de todos
+  if (app.mode !== 'solo' && app.mode !== 'career') return; // online: espera o resultado de todos
+  const mode = app.mode;
   setTimeout(() => {
-    if (!app.game || app.mode !== 'solo') return;
+    if (!app.game || app.mode !== mode) return;
     const part = app.game.part;
     app.game.destroy();
     app.game = null;
-    showSoloResults(stats, song, part);
+    if (mode === 'career') showCareerResults(stats, song, part);
+    else showSoloResults(stats, song, part);
   }, stats.failed ? 400 : 1600);
 }
 
@@ -599,9 +999,10 @@ function togglePause() {
   if (!g || g.finished) return;
   const ov = $('#pause');
   if (!ov.classList.contains('hidden')) return resumeGame();
-  if (app.mode === 'solo') g.pause();
-  $('#pause-title').textContent = app.mode === 'solo' ? 'Pausado' : 'Sair da partida?';
-  $('#btn-resume').textContent = app.mode === 'solo' ? 'Continuar' : 'Voltar ao jogo';
+  const solo = app.mode === 'solo' || app.mode === 'career';
+  if (solo) g.pause();
+  $('#pause-title').textContent = solo ? 'Pausado' : 'Sair da partida?';
+  $('#btn-resume').textContent = solo ? 'Continuar' : 'Voltar ao jogo';
   ov.classList.remove('hidden');
 }
 
@@ -610,20 +1011,30 @@ function resumeGame() {
   if (app.game?.paused) app.game.resume();
 }
 
+function restart() {
+  if (app.mode === 'career' && app.careerPlay) {
+    app.careerDiff = app.careerPlay.diff;
+    startCareerSong(app.careerPlay.tierId, app.careerPlay.songId);
+  } else startSolo();
+}
+
 $('#btn-resume').onclick = resumeGame;
-$('#btn-restart').onclick = () => startSolo();
+$('#btn-restart').onclick = () => {
+  $('#pause').classList.add('hidden');
+  audio.resume();
+  restart();
+};
 $('#btn-quit').onclick = () => {
   $('#pause').classList.add('hidden');
   app.game?.destroy();
   app.game = null;
   audio.resume();
   if (app.mode === 'online') {
-    net.send('leave');
-    net.close();
-    app.mode = null;
-    app.room = null;
-    setUrlRoom(null);
-    show('screen-home');
+    leaveOnline();
+    renderMulti();
+    show('screen-multi');
+  } else if (app.mode === 'career') {
+    openCareer();
   } else {
     show('screen-room');
     renderRoom();
@@ -636,12 +1047,13 @@ $('#touch-power').addEventListener('pointerdown', (e) => {
 $('#game').addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('visibilitychange', () => {
   const g = app.game;
-  if (document.hidden && g && app.mode === 'solo' && !g.paused && !g.finished) togglePause();
+  if (document.hidden && g && (app.mode === 'solo' || app.mode === 'career') && !g.paused && !g.finished) togglePause();
 });
 
 // ================================================================ resultados
-function renderRanking(rows) {
-  $('#ranking').innerHTML = rows
+/** inst: mostra o instrumento de cada um (quando a música tem mais de um para escolher). */
+function rankingHtml(rows, { numbered = true, inst = false } = {}) {
+  return `<ol class="ranking">${rows
     .map((r, k) => {
       const tags = [];
       if (r.me) tags.push('<span class="tag">você</span>');
@@ -650,13 +1062,22 @@ function renderRanking(rows) {
       if (r.incomplete) tags.push('<span class="tag">não terminou</span>');
       if (r.record) tags.push('<span class="tag gold">novo recorde</span>');
       return `<li style="animation-delay:${k * 0.08}s">
-        <span class="pos">${k + 1}º</span>
+        <span class="pos">${numbered ? `${k + 1}º` : ''}</span>
         <span class="rname"><span class="dot" style="background:${esc(r.color)}"></span>${esc(r.name)} ${tags.join(' ')}</span>
-        <span class="rstats">${r.instrument && r.instrument !== 'guitar' ? `${PART_LABEL[r.instrument]} · ` : ''}${DIFFS[r.difficulty]?.label || ''} · ${r.accuracy}% de acerto · combo máx. ${r.maxCombo} · ${r.hits}/${r.total} notas</span>
+        <span class="rstats">${inst && PART_LABEL[r.instrument] ? `${PART_LABEL[r.instrument]} · ` : ''}${DIFFS[r.difficulty]?.label || ''} · ${r.accuracy}% de acerto · combo máx. ${r.maxCombo} · ${r.hits}/${r.total} notas</span>
         <span class="rscore">${Number(r.score).toLocaleString('pt-BR')}<span class="stars">${stars(r.stars || 0)}</span></span>
       </li>`;
     })
-    .join('');
+    .join('')}</ol>`;
+}
+
+/** Arruma os botões da tela de resultado. */
+function resultButtons({ again = null, encore = null, back }) {
+  $('#btn-again').classList.toggle('hidden', !again);
+  if (again) $('#btn-again').textContent = again;
+  $('#btn-encore').classList.toggle('hidden', !encore);
+  if (encore) $('#btn-encore').textContent = encore;
+  $('#btn-back-room').textContent = back;
 }
 
 function showSoloResults(stats, song, part = app.part) {
@@ -665,10 +1086,47 @@ function showSoloResults(stats, song, part = app.part) {
   const record = !stats.failed && stats.score > best;
   if (record) setBest(key, app.diff, stats.score);
   $('#results-title').textContent = stats.failed ? 'Vaiado!' : record ? 'Novo recorde!' : stats.stars >= 4 ? 'Mandou bem!' : 'Fim de show';
-  $('#results-song').textContent = `${song.title} — ${song.artist}`;
-  renderRanking([{ name: settings.name, color: settings.color, ...stats, instrument: part, record }]);
-  $('#btn-again').classList.remove('hidden');
-  $('#btn-back-room').textContent = 'Escolher outra música';
+  $('#results-song').textContent = `${song.title}${song.artist ? ` — ${song.artist}` : ''} · Treino`;
+  $('#career-news').classList.add('hidden');
+  $('#results-body').innerHTML = rankingHtml([{ name: settings.name, color: settings.color, ...stats, instrument: part, record }], { inst: partsOf(song).length > 1 });
+  resultButtons({ again: 'Jogar de novo', back: 'Escolher outra música' });
+  show('screen-results');
+}
+
+function showCareerResults(stats, song, part) {
+  const cp = app.careerPlay;
+  const cfg = careerConfig();
+  const ev = recordResult(cfg, cp.diff, cp.tierId, cp.songId, stats, available);
+  const need = minStarsOf(cfg);
+  const news = [];
+  let title;
+  if (stats.failed) title = 'Vaiado!';
+  else if (!ev.passed) title = 'Quase!';
+  else if (ev.finished) title = 'Carreira completa!';
+  else if (ev.tierDone) title = 'Etapa concluída!';
+  else if (ev.encore) title = 'A plateia pede bis!';
+  else title = stats.stars >= 4 ? 'Mandou bem!' : 'Passou!';
+  if (stats.failed) news.push('A plateia te vaiou até zerar. A música não conta: tente de novo!');
+  else if (!ev.passed) news.push(`Você fez ${stats.stars} ${stats.stars === 1 ? 'estrela' : 'estrelas'}, e esta carreira pede pelo menos ${need} para a música contar.`);
+  const encoreMeta = ev.encore ? libraryMeta(ev.encore.songId) : null;
+  if (ev.encore) news.push(`🔥 A plateia quer mais! Bis liberado: <b>${esc(encoreMeta?.title || 'bis')}</b>`);
+  if (ev.tierDone && !ev.finished) news.push(`✅ Etapa <b>${esc(ev.tierDone)}</b> concluída`);
+  if (ev.nextTier) news.push(`🎸 Nova etapa liberada: <b>${esc(ev.nextTier.name)}</b>${ev.nextTier.venue ? ` — 📍 ${esc(ev.nextTier.venue)}` : ''}`);
+  if (ev.finished) news.push(`🏆 Você completou a carreira no ${DIFFS[cp.diff].label}! Que tal tentar no ${DIFFS[DIFF_ORDER[Math.min(3, DIFF_ORDER.indexOf(cp.diff) + 1)]].label}?`);
+  const cn = $('#career-news');
+  cn.innerHTML = news.map((n) => `<li>${n}</li>`).join('');
+  cn.classList.toggle('hidden', !news.length);
+  $('#results-title').textContent = title;
+  $('#results-song').textContent = `${song.title}${song.artist ? ` — ${song.artist}` : ''} · Carreira, ${DIFFS[cp.diff].label}`;
+  $('#results-body').innerHTML = rankingHtml([{ name: settings.name, color: settings.color, ...stats, instrument: part, record: ev.passed && ev.best }], { numbered: false, inst: partsOf(song).length > 1 });
+  app.encoreNext = ev.encore;
+  app.careerSel = ev.encore ? { ...ev.encore } : { tierId: cp.tierId, songId: cp.songId };
+  resultButtons({
+    encore: ev.encore ? `Tocar o bis: ${encoreMeta?.title || ''}` : null,
+    again: ev.passed ? 'Tocar de novo' : 'Tentar de novo',
+    back: 'Voltar à carreira',
+  });
+  if (ev.passed && !ev.encore) app.careerSel = null; // volta já apontando para a próxima música
   show('screen-results');
 }
 
@@ -679,21 +1137,50 @@ function showOnlineResults(m) {
     app.game = null;
     $('#pause').classList.add('hidden');
     const rows = m.ranking.map((r) => ({ ...r, me: r.id === app.myId }));
-    const winner = rows[0];
-    $('#results-title').textContent = rows.length < 2 ? 'Resultado' : winner.id === app.myId ? 'Você venceu!' : `${winner.name} venceu!`;
-    $('#results-song').textContent = `${song.title} — ${song.artist}${m.battle ? ' · Modo Batalha' : ''}`;
-    renderRanking(rows);
-    $('#btn-again').classList.add('hidden');
-    $('#btn-back-room').textContent = 'Voltar à sala';
+    const inst = partsOf(song).length > 1;
+    const extra = m.battle ? ' · Modo Batalha' : '';
+    $('#career-news').classList.add('hidden');
+    if (m.mode === 'bands' && m.bands?.length) {
+      const myTeam = rows.find((r) => r.me)?.team;
+      const win = m.bands[0];
+      $('#results-title').textContent = m.tie ? 'Empate!' : m.bands.length < 2 ? 'Resultado' : win.team === myTeam ? 'Sua banda venceu!' : `${win.name} venceu!`;
+      $('#results-song').textContent = `${song.title}${song.artist ? ` — ${song.artist}` : ''} · Banda contra banda${extra}`;
+      $('#results-body').innerHTML = `<div class="band-results">${m.bands
+        .map((b, k) => {
+          const winner = k === 0 && !m.tie && m.bands.length > 1;
+          return `<div class="band-card ${winner ? 'winner' : ''}" style="--band:${BAND_COLORS[b.team]}">
+            <div class="band-card-head">
+              <span class="band-dot"></span><b>${esc(b.name)}</b>
+              ${winner ? '<span class="tag gold">vencedora</span>' : ''}${b.out ? '<span class="tag red">eliminada</span>' : ''}${b.team === myTeam ? '<span class="tag">sua banda</span>' : ''}
+              <span class="band-score">${Number(b.score).toLocaleString('pt-BR')}</span>
+            </div>
+            ${rankingHtml(rows.filter((r) => r.team === b.team), { inst })}
+          </div>`;
+        })
+        .join('')}</div>`;
+    } else {
+      const winner = rows[0];
+      $('#results-title').textContent = rows.length < 2 ? 'Resultado' : winner.id === app.myId ? 'Você venceu!' : `${winner.name} venceu!`;
+      $('#results-song').textContent = `${song.title}${song.artist ? ` — ${song.artist}` : ''}${extra}`;
+      $('#results-body').innerHTML = rankingHtml(rows, { inst });
+    }
+    resultButtons({ back: 'Voltar à sala' });
     show('screen-results');
   };
   if (app.game) setTimeout(finish, 800);
   else finish();
 }
 
-$('#btn-again').onclick = () => startSolo();
+$('#btn-again').onclick = () => restart();
+$('#btn-encore').onclick = () => {
+  const e = app.encoreNext;
+  if (!e) return;
+  app.careerDiff = app.careerPlay?.diff || app.careerDiff;
+  startCareerSong(e.tierId, e.songId);
+};
 $('#btn-back-room').onclick = () => {
-  if (!app.mode) return show('screen-home');
+  if (app.mode === 'career') return openCareer();
+  if (!app.mode) return goHome();
   show('screen-room');
   renderRoom();
 };
@@ -718,19 +1205,26 @@ function renderSettings() {
 }
 
 function openModal(id) {
-  if (id === '#modal-settings') renderSettings();
+  if (id === '#modal-settings') {
+    nameInput.value = settings.name;
+    renderColors();
+    renderSettings();
+  }
   $(id).classList.remove('hidden');
 }
 function closeModals() {
   listening = null;
-  cancelUpload();
-  document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
-  if (currentScreen() === 'screen-room') renderRoom();
+  const wasSettings = !$('#modal-settings').classList.contains('hidden');
+  $$('.modal').forEach((m) => m.classList.add('hidden'));
+  if (wasSettings && app.mode === 'online' && net.connected) net.send('hello', { name: settings.name, color: settings.color, difficulty: app.diff });
+  const scr = currentScreen();
+  if (scr === 'screen-room') renderRoom();
+  if (scr === 'screen-career') renderCareer();
+  if (scr === 'screen-home') ($('.menu-item.focus') || $('.menu-item'))?.focus();
 }
-$('#btn-settings').onclick = () => openModal('#modal-settings');
 $('#btn-settings-2').onclick = () => openModal('#modal-settings');
 $('#btn-help').onclick = () => openModal('#modal-help');
-document.querySelectorAll('.modal').forEach((m) =>
+$$('.modal').forEach((m) =>
   m.addEventListener('click', (e) => {
     if (e.target === m || e.target.closest('[data-close]')) closeModals();
   }),
@@ -750,7 +1244,10 @@ window.addEventListener(
   'keydown',
   (e) => {
     if (!listening) {
-      if (e.code === 'Escape' && document.querySelector('.modal:not(.hidden)')) closeModals();
+      if (e.code === 'Escape' && $('.modal:not(.hidden)')) {
+        e.stopPropagation();
+        closeModals();
+      }
       return;
     }
     e.preventDefault();
@@ -769,7 +1266,7 @@ window.addEventListener(
   },
   { capture: true },
 );
-document.querySelectorAll('[data-preset]').forEach((b) =>
+$$('[data-preset]').forEach((b) =>
   b.addEventListener('click', () => {
     settings.keys = [...KEY_PRESETS[b.dataset.preset]];
     saveSettings(settings);
@@ -851,328 +1348,3 @@ $('#btn-calib').onclick = () => {
     status.textContent = `Pronto! Atraso ajustado para ${settings.offset} ms.`;
   }, (0.8 + n * beat + 0.6) * 1000);
 };
-
-// ================================================================ enviar música (admin)
-const up = {
-  items: null, // [{ file, role }] escolhidos
-  session: null, // resultado de analyzeFiles (áudios decodificados + análise)
-  res: null, // análise atual (muda com metade/dobro do BPM)
-  data: null, // análise no formato salvo no servidor, com todos os instrumentos
-  enabled: null, // instrumentos marcados como tocáveis
-  busy: false,
-  token: 0, // invalida uma análise em andamento quando o admin cancela
-  metro: null, // metrônomo tocando: { gain, timer }
-};
-
-$('#btn-upload').onclick = () => {
-  if (!isAdmin()) return toast('Só o admin envia músicas.');
-  audio.ensure(); // libera o áudio enquanto ainda estamos dentro do clique
-  $('#file-upload').value = '';
-  $('#file-upload').click();
-};
-
-$('#file-upload').onchange = (e) => {
-  const files = [...(e.target.files || [])];
-  if (!files.length) return;
-  if (files.length > 8) return toast('No máximo 8 faixas por música.');
-  openUpload(files);
-};
-
-function upProgress(p, label) {
-  $('#up-bar').style.width = `${Math.round(Math.max(0, Math.min(1, p)) * 100)}%`;
-  if (label) $('#up-label').textContent = label;
-}
-
-function upError(msg) {
-  $('#up-error').textContent = msg;
-  $('#up-error').classList.remove('hidden');
-  $('#up-progress').classList.add('hidden');
-}
-
-/** Abre a janela de envio: um arquivo já começa a análise; vários mostram a lista para conferir os instrumentos. */
-function openUpload(files) {
-  cancelUpload();
-  stopPreview();
-  const single = files.length === 1;
-  const roles = single ? ['mix'] : guessRoles(files.map((f) => f.name));
-  up.items = files.map((file, i) => ({ file, role: roles[i] }));
-  const mb = files.reduce((a, f) => a + f.size, 0) / 1048576;
-  $('#up-file').textContent = single ? `${files[0].name} · ${mb.toFixed(1)} MB` : `${files.length} faixas · ${mb.toFixed(1)} MB`;
-  const guess = single ? tagsFromFileName(files[0].name) : {};
-  $('#up-title-in').value = guess.title || '';
-  $('#up-artist-in').value = guess.artist || '';
-  $('#up-error').classList.add('hidden');
-  $('#up-result').classList.add('hidden');
-  $('#btn-up-save').disabled = true;
-  $('#up-stems').classList.toggle('hidden', single);
-  $('#up-progress').classList.toggle('hidden', !single);
-  if (!single) renderStemList();
-  openModal('#modal-upload');
-  if (single) startAnalysis();
-}
-
-function renderStemList() {
-  $('#up-stem-list').innerHTML = up.items
-    .map(
-      (it, i) => `<li><span class="fname" title="${esc(it.file.name)}">${esc(it.file.name)}</span>
-        <select data-stem="${i}">${ROLES.map((r) => `<option value="${r}" ${r === it.role ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select></li>`,
-    )
-    .join('');
-}
-
-$('#up-stem-list').addEventListener('change', (e) => {
-  const sel = e.target.closest('[data-stem]');
-  if (sel) up.items[+sel.dataset.stem].role = sel.value;
-});
-
-$('#btn-up-analyze').onclick = () => {
-  const playable = up.items.filter((it) => ['guitar', 'bass', 'keys', 'drums'].includes(it.role));
-  const dup = playable.find((it, i) => playable.findIndex((o) => o.role === it.role) !== i);
-  if (dup) return upError(`Só pode ter uma faixa de ${ROLE_LABEL[dup.role]}. Marque as outras como “Outros”.`);
-  if (!playable.length) return upError('Marque pelo menos uma faixa como guitarra, baixo, teclado ou bateria.');
-  startAnalysis();
-};
-
-async function startAnalysis() {
-  const token = ++up.token;
-  $('#up-stems').classList.add('hidden');
-  $('#up-error').classList.add('hidden');
-  $('#up-progress').classList.remove('hidden');
-  upProgress(0, 'Lendo os arquivos…');
-  try {
-    const session = await analyzeFiles(up.items, audio.ensure(), (p, label) => token === up.token && upProgress(p, label));
-    if (token !== up.token) return session.dispose();
-    up.session = session;
-    if (session.tags.title && !$('#up-title-in').value.trim()) $('#up-title-in').value = session.tags.title;
-    else if (session.tags.title && session.single) $('#up-title-in').value = session.tags.title;
-    if (session.tags.artist) $('#up-artist-in').value = session.tags.artist;
-    up.enabled = null;
-    showAnalysis(session.res);
-  } catch (err) {
-    if (token !== up.token) return;
-    upError(err.message || 'Não consegui analisar essa música.');
-    if (up.items.length > 1) $('#up-stems').classList.remove('hidden'); // dá para corrigir os instrumentos e tentar de novo
-  }
-}
-
-function showAnalysis(res) {
-  up.res = res;
-  const all = PARTS.filter((k) => res.parts[k]); // Geral primeiro, como na sala
-  up.data = packSong(up.session, res, '', '', all);
-  // na primeira vez, faixas quase vazias (o Moises às vezes devolve teclado "fantasma") vêm desmarcadas
-  if (!up.enabled) up.enabled = all.filter((k) => res.parts[k].length >= MIN_PART_NOTES);
-  const counts = previewCounts(up.data);
-  $('#up-progress').classList.add('hidden');
-  $('#up-error').classList.add('hidden');
-  $('#up-result').classList.remove('hidden');
-  $('#up-summary').innerHTML = `<b>${Math.round(res.bpm)} BPM · ${formatTime(res.duration)}</b>`;
-  $('#up-parts').innerHTML = all
-    .map((k) => {
-      const c = counts[k];
-      const few = res.parts[k].length < MIN_PART_NOTES ? ' (quase vazia)' : '';
-      const label = up.session.single ? `${PART_LABEL[k]} (da música inteira)` : k === 'full' ? 'Geral <small class="muted">(a música toda)</small>' : PART_LABEL[k];
-      return `<li><label><input type="checkbox" data-part-on="${k}" ${up.enabled.includes(k) ? 'checked' : ''}>
-        <span class="pname">${label}${few}</span><span class="stars">${stars(up.data.parts[k].stars)}</span></label>
-        <span class="counts">Fácil ${c.easy} · Médio ${c.medium}<br>Difícil ${c.hard} · Expert ${c.expert}</span></li>`;
-    })
-    .join('');
-  const base = res.bpmDetected;
-  $('#up-tempo').innerHTML = [
-    [0.5, 'metade'],
-    [1, 'detectado'],
-    [2, 'dobro'],
-  ]
-    .map(([m, label]) => `<button data-mult="${m}" class="${m === res.tempoMult ? 'sel' : ''}">${Math.round(base * m)} BPM<small>${label}</small></button>`)
-    .join('');
-  $('#btn-up-save').disabled = !up.enabled.length;
-}
-
-$('#up-parts').addEventListener('change', (e) => {
-  const box = e.target.closest('[data-part-on]');
-  if (!box || !up.enabled) return;
-  const k = box.dataset.partOn;
-  up.enabled = box.checked ? [...new Set([...up.enabled, k])] : up.enabled.filter((x) => x !== k);
-  $('#btn-up-save').disabled = !up.enabled.length;
-});
-
-$('#up-tempo').addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-mult]');
-  if (!b || !up.session || up.busy) return;
-  const mult = +b.dataset.mult;
-  if (mult === up.res.tempoMult) return;
-  const wasPlaying = !!up.metro;
-  stopMetronome();
-  up.busy = true;
-  try {
-    showAnalysis(await up.session.retempo(mult));
-    if (wasPlaying) playMetronome();
-  } catch (err) {
-    toast(err.message);
-  }
-  up.busy = false;
-});
-
-$('#btn-up-listen').onclick = () => (up.metro ? stopMetronome() : playMetronome());
-
-/** Toca 10 s do trecho mais forte da música com um clique em cada batida detectada. */
-function playMetronome() {
-  if (!up.session || !up.data) return;
-  stopPreview();
-  stopMetronome();
-  const ctx = audio.ensure();
-  const song = songFromData('metronomo', up.data, up.session.stems.map((st) => ({ key: st.key, buffer: st.buffer })));
-  const from = song.previewT;
-  const seconds = 10;
-  const start = ctx.currentTime + 0.1;
-  audio.playSong(song, start - from, { from, until: from + seconds });
-  const gain = ctx.createGain();
-  gain.gain.value = 0.9;
-  gain.connect(audio.master);
-  song.beats.forEach((b, k) => {
-    if (b >= from && b < from + seconds) audio.click(start + (b - from), k % 4 === 0 ? 1 : 0.55, gain);
-  });
-  up.metro = { gain, timer: setTimeout(stopMetronome, (seconds + 0.3) * 1000) };
-  $('#btn-up-listen').textContent = '■ Parar';
-}
-
-function stopMetronome() {
-  if (!up.metro) return;
-  clearTimeout(up.metro.timer);
-  up.metro.gain.disconnect();
-  up.metro = null;
-  audio.stopSong(0.1);
-  $('#btn-up-listen').textContent = '▶ Ouvir com o metrônomo';
-}
-
-function cancelUpload() {
-  up.token++;
-  stopMetronome();
-  up.session?.dispose();
-  up.session = null;
-  up.res = null;
-  up.data = null;
-  up.enabled = null;
-  up.busy = false;
-}
-
-$('#btn-up-save').onclick = async () => {
-  if (!up.session || !up.res || up.busy || !up.enabled?.length) return;
-  const title = $('#up-title-in').value.trim() || 'Música sem nome';
-  const artist = $('#up-artist-in').value.trim();
-  stopMetronome();
-  up.busy = true;
-  const btn = $('#btn-up-save');
-  btn.disabled = true;
-  $('#up-error').classList.add('hidden');
-  $('#up-progress').classList.remove('hidden');
-  upProgress(0, 'Enviando para o servidor…');
-  const token = up.token;
-  try {
-    const data = packSong(up.session, up.res, title, artist, up.enabled);
-    const meta = await uploadSong(up.session, data, (p) => upProgress(p, `Enviando para o servidor… ${Math.round(p * 100)}%`));
-    if (token !== up.token) return; // fechou a janela durante o envio: a música fica na lista, mas não é escolhida
-    up.busy = false;
-    closeModals();
-    if (isHost()) pickSong({ id: meta.id, seed: 0 });
-    toast(meta.replaced ? `“${meta.title}” já estava no servidor: atualizei as notas e o nome.` : `“${meta.title}” entrou na lista de músicas!`);
-  } catch (err) {
-    up.busy = false;
-    btn.disabled = false;
-    upError(err.message);
-  }
-};
-
-// ================================================================ admin
-$('#btn-admin').onclick = () => {
-  $('#admin-error').classList.add('hidden');
-  $('#admin-pass').value = '';
-  adminSig = '';
-  renderAdmin();
-  openModal('#modal-admin');
-  if (isAdmin()) loadLibrary();
-  else setTimeout(() => $('#admin-pass').focus(), 50);
-};
-
-let adminSig = '';
-function renderAdmin() {
-  const admin = isAdmin();
-  $('#admin-login').classList.toggle('hidden', admin);
-  $('#admin-panel').classList.toggle('hidden', !admin);
-  if (!admin) return;
-  const ids = libraryIds();
-  // só redesenha se a lista mudou e ninguém está digitando (senão apaga o que o admin escreveu)
-  const sig = ids.map((id) => `${id}:${libraryMeta(id)?.title}:${libraryMeta(id)?.artist}`).join('|');
-  if (sig === adminSig && $('#admin-songs').children.length) return;
-  if ($('#admin-songs').contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
-  adminSig = sig;
-  $('#admin-songs').innerHTML = ids.length
-    ? ids
-        .map((id) => {
-          const m = libraryMeta(id) || {};
-          const parts = (m.parts || []).map((p) => PART_LABEL[p.key]).join(', ');
-          return `<li data-song="${id}">
-            <input data-f="title" value="${esc(m.title || '')}" maxlength="60" aria-label="Título">
-            <input data-f="artist" value="${esc(m.artist || '')}" maxlength="60" placeholder="Artista" aria-label="Artista">
-            <button class="btn small" data-act="save">Salvar</button>
-            <button class="btn small danger" data-act="del">Apagar</button>
-            <span class="meta">${parts} · ${Math.round(m.bpm || 0)} BPM · ${formatTime(m.duration || 0)}</span>
-          </li>`;
-        })
-        .join('')
-    : '<li class="hint">Nenhuma música enviada ainda.</li>';
-}
-
-async function doAdminLogin() {
-  const btn = $('#btn-admin-login');
-  btn.disabled = true;
-  try {
-    await adminLogin($('#admin-pass').value);
-    document.body.classList.add('is-admin');
-    toast('Pronto: você é o admin neste navegador.');
-    loadLibrary();
-    renderAdmin();
-    if (currentScreen() === 'screen-room') renderRoom();
-  } catch (err) {
-    $('#admin-error').textContent = err.message;
-    $('#admin-error').classList.remove('hidden');
-  }
-  btn.disabled = false;
-}
-$('#btn-admin-login').onclick = doAdminLogin;
-$('#admin-pass').addEventListener('keydown', (e) => e.key === 'Enter' && doAdminLogin());
-
-$('#btn-admin-logout').onclick = () => {
-  adminLogout();
-  document.body.classList.remove('is-admin');
-  closeModals();
-  toast('Você saiu do admin.');
-};
-
-$('#admin-songs').addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-act]');
-  const li = e.target.closest('[data-song]');
-  if (!b || !li) return;
-  const id = li.dataset.song;
-  try {
-    if (b.dataset.act === 'save') {
-      await renameSong(id, li.querySelector('[data-f="title"]').value, li.querySelector('[data-f="artist"]').value);
-      toast('Salvo.');
-    } else if (!b.dataset.confirm) {
-      // apagar pede um segundo clique
-      b.dataset.confirm = '1';
-      b.textContent = 'Apagar mesmo?';
-      setTimeout(() => {
-        if (!b.isConnected) return;
-        delete b.dataset.confirm;
-        b.textContent = 'Apagar';
-      }, 3000);
-    } else {
-      await deleteSong(id);
-      if (app.sel?.id === id) app.sel = null; // o solo passa para a mais nova que sobrou
-      toast('Música apagada.');
-    }
-  } catch (err) {
-    toast(err.message);
-    if (!isAdmin()) renderAdmin();
-  }
-});
