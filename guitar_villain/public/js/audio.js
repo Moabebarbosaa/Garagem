@@ -1,6 +1,10 @@
 // Guitar Villain — motor de áudio. As músicas da casa são sintetizadas ao vivo com Web Audio;
 // as enviadas tocam a partir dos áudios decodificados (um MP3 só ou uma faixa por instrumento).
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
+// Músicas com faixas separadas: o instrumento de quem está jogando fica um pouco mais alto que os outros
+// (≈ +2 dB nele e −2 dB nas outras faixas, uns 4 dB de diferença), para ouvir melhor o que você toca.
+const FOCUS_MINE = 1.25;
+const FOCUS_OTHERS = 0.8;
 
 function distortionCurve(amount) {
   const n = 2048;
@@ -213,7 +217,7 @@ export class AudioEngine {
    */
   _mp3Graph() {
     const c = this.ctx;
-    const g = { kind: 'mp3', srcs: [], mine: null, stemVol: {}, muted: new Set(), teamMuted: new Set() };
+    const g = { kind: 'mp3', srcs: [], mine: null, stemVol: {}, base: new Map(), muted: new Set(), teamMuted: new Set() };
     g.out = c.createGain();
     g.out.gain.value = 0;
     g.out.connect(this.master);
@@ -246,9 +250,14 @@ export class AudioEngine {
     g.out.gain.setValueAtTime(0, c.currentTime);
     g.out.gain.setTargetAtTime(1, startAt, offset > 0.05 ? 0.03 : 0.002);
     // todas as faixas começam no mesmo instante do relógio de áudio, então ficam alinhadas na amostra
-    for (const st of song.stems || []) {
-      if (!st.buffer || offset >= st.buffer.duration) continue;
+    const stems = (song.stems || []).filter((st) => st.buffer && offset < st.buffer.duration);
+    // destaque só quando o instrumento escolhido tem faixa própria (na Geral ou num MP3 único, fica tudo igual)
+    const focus = !!opts.part && stems.length > 1 && stems.some((st) => st.key === opts.part);
+    for (const st of stems) {
       const vol = c.createGain();
+      const level = !focus ? 1 : st.key === opts.part ? FOCUS_MINE : FOCUS_OTHERS;
+      vol.gain.value = level;
+      g.base.set(vol, level);
       vol.connect(g.in);
       const src = c.createBufferSource();
       src.buffer = st.buffer;
@@ -336,7 +345,7 @@ export class AudioEngine {
     const now = this.ctx.currentTime;
     if (this.g.kind === 'mp3') {
       // a faixa de um colega de banda que está errando continua muda
-      for (const vol of this.g.muted) if (!this.g.teamMuted.has(vol)) this._fade(vol, now, 1, 0.004);
+      for (const vol of this.g.muted) if (!this.g.teamMuted.has(vol)) this._fade(vol, now, this._base(vol), 0.004);
       this.g.muted.clear();
       return this._muffle(now, 1, 0, 0.01);
     }
@@ -357,7 +366,12 @@ export class AudioEngine {
     const vol = this.g?.stemVol?.[key];
     if (!vol || !this.g.teamMuted.has(vol)) return;
     this.g.teamMuted.delete(vol);
-    if (!this.g.muted.has(vol)) this._fade(vol, this.ctx.currentTime, 1, 0.004);
+    if (!this.g.muted.has(vol)) this._fade(vol, this.ctx.currentTime, this._base(vol), 0.004);
+  }
+
+  /** Volume normal de uma faixa (o seu instrumento um pouco acima das outras). */
+  _base(vol) {
+    return this.g?.base?.get(vol) ?? 1;
   }
 
   _fade(node, now, v, tc) {

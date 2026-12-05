@@ -584,9 +584,10 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, rooms: rooms.size }));
+    res.end(JSON.stringify({ ok: true, rooms: rooms.size, ...onlineCounts() }));
     return;
   }
+  if (pathname === '/api/online') return sendJson(res, 200, onlineCounts());
   // painel do admin (com barra no fim, os caminhos relativos da página quebrariam)
   if (pathname === '/admin/') {
     res.writeHead(301, { location: '/admin' }).end();
@@ -761,6 +762,7 @@ function startGame(room, duration) {
   broadcast(room, snapshot(room));
   clearTimeout(room.endTimer);
   room.endTimer = setTimeout(() => finishGame(room), START_DELAY_MS + duration * 1000 + 15000);
+  scheduleOnline();
 }
 
 function maybeFinish(room) {
@@ -800,6 +802,7 @@ function finishGame(room) {
   broadcast(room, msg);
   room.state = 'lobby';
   room.roster = [];
+  scheduleOnline();
   for (const p of room.players.values()) p.ready = false;
   // a música foi apagada durante a partida: passa para a mais nova que sobrou
   if (room.song && !library.has(room.song.id)) setRoomSong(room, defaultSong());
@@ -828,6 +831,43 @@ setInterval(() => {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
 wss.on('error', () => {}); // erros de porta são tratados no servidor HTTP abaixo
 
+// ---------------------------------------------------------------- quem está online
+// Todo navegador com o jogo aberto fica conectado e conta como online. Cada um manda um id de aparelho
+// (guardado no navegador), para duas abas do mesmo aparelho contarem como uma pessoa só, e avisa se está
+// no meio de uma música (em qualquer modo). Versões antigas do jogo só conectam no multiplayer e não
+// mandam isso: contam pela conexão, e "jogando" vem da sala.
+const DEVICE_ID = /^[a-z0-9]{8,32}$/i;
+let onlineTimer = null;
+let lastOnline = '';
+
+function onlineCounts() {
+  const people = new Map(); // aparelho → está jogando?
+  for (const ws of wss.clients) {
+    if (ws.readyState !== 1 || !ws.player) continue;
+    const p = ws.player;
+    const inMatch = !!p.room && p.room.state === 'playing' && p.room.roster.includes(p.id);
+    const key = ws.device || p.id;
+    people.set(key, people.get(key) || ws.playing || inMatch);
+  }
+  let playing = 0;
+  for (const v of people.values()) if (v) playing++;
+  return { online: people.size, playing };
+}
+
+/** Manda a contagem para todo mundo (no máximo uma vez por segundo, e só se mudou). */
+function scheduleOnline() {
+  if (onlineTimer) return;
+  onlineTimer = setTimeout(() => {
+    onlineTimer = null;
+    const counts = onlineCounts();
+    const key = `${counts.online}/${counts.playing}`;
+    if (key === lastOnline) return;
+    lastOnline = key;
+    const data = JSON.stringify({ type: 'online', ...counts });
+    for (const ws of wss.clients) if (ws.readyState === 1) ws.send(data);
+  }, 1000);
+}
+
 wss.on('connection', (ws) => {
   const player = {
     id: 'p' + nextPlayerId++,
@@ -844,8 +884,13 @@ wss.on('connection', (ws) => {
     lastAttack: 0,
   };
   ws.isAlive = true;
+  ws.player = player;
+  ws.device = null;
+  ws.playing = false;
   ws.on('pong', () => (ws.isAlive = true));
   send(ws, { type: 'welcome', id: player.id, serverTime: Date.now() });
+  send(ws, { type: 'online', ...onlineCounts() });
+  scheduleOnline();
 
   ws.on('message', (raw) => {
     let m;
@@ -862,6 +907,15 @@ wss.on('connection', (ws) => {
       case 'ping':
         send(ws, { type: 'pong', t: m.t, s: Date.now() });
         break;
+
+      case 'presence': {
+        const device = String(m.device ?? '');
+        if (DEVICE_ID.test(device)) ws.device = device;
+        ws.playing = !!m.playing;
+        send(ws, { type: 'online', ...onlineCounts() });
+        scheduleOnline();
+        break;
+      }
 
       case 'hello':
         player.name = cleanName(m.name);
@@ -1032,7 +1086,10 @@ wss.on('connection', (ws) => {
     }
   });
 
-  ws.on('close', () => leaveRoom(player));
+  ws.on('close', () => {
+    leaveRoom(player);
+    scheduleOnline();
+  });
   ws.on('error', () => {});
 });
 

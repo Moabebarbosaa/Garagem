@@ -29,6 +29,20 @@ if (![2, 3, 4].includes(settings.bandSize)) settings.bandSize = 2;
 const audio = new AudioEngine();
 audio.volume = settings.volume;
 const net = new Net();
+const presence = { playing: false, tries: 0, retry: null, hidden: null, last: null }; // quem está online (veja mais abaixo)
+// id deste aparelho, para duas abas abertas contarem como uma pessoa só
+const DEVICE = (() => {
+  try {
+    let id = localStorage.getItem('gv-device');
+    if (!/^[a-z0-9]{8,32}$/i.test(id || '')) {
+      id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 20);
+      localStorage.setItem('gv-device', id);
+    }
+    return id;
+  } catch {
+    return null;
+  }
+})();
 
 const app = {
   mode: null, // 'solo' (treino) | 'career' | 'online'
@@ -55,6 +69,10 @@ window.GV = app; // ajuda na depuração pelo console
 
 function show(id) {
   $$('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
+  // na partida: nada de selecionar texto nem abrir menu ao segurar o dedo na tela (celular)
+  document.body.classList.toggle('in-game', id === 'screen-game');
+  if (id === 'screen-game') getSelection()?.removeAllRanges();
+  setPlaying(id === 'screen-game');
   if (id === 'screen-home' && !matchMedia('(pointer: coarse)').matches) setTimeout(() => ($('.menu-item.focus') || $('.menu-item'))?.focus(), 30);
 }
 function currentScreen() {
@@ -312,6 +330,68 @@ net.on('close', () => {
   show('screen-multi');
   toast('A conexão com o servidor caiu.');
 });
+
+// ================================================================ quem está online
+// O jogo fica conectado ao servidor desde que abre (não só no multiplayer), para contar quem está online.
+// Com a aba escondida por mais de 1 minuto (fora de uma sala), desconecta e deixa de contar.
+
+function sendPresence() {
+  net.send('presence', { device: DEVICE, playing: presence.playing });
+}
+
+function setPlaying(on) {
+  if (presence.playing === on) return;
+  presence.playing = on;
+  sendPresence();
+}
+
+async function presenceConnect() {
+  clearTimeout(presence.retry);
+  presence.retry = null;
+  if (document.hidden && app.mode !== 'online') return; // conecta quando a aba voltar
+  try {
+    await net.connect();
+    presence.tries = 0;
+    sendPresence();
+  } catch {
+    presenceRetry();
+  }
+}
+
+function presenceRetry(ms) {
+  clearTimeout(presence.retry);
+  presence.retry = setTimeout(presenceConnect, ms ?? Math.min(30000, 2000 * 2 ** presence.tries++));
+}
+
+function renderOnline(m = presence.last) {
+  presence.last = m;
+  const on = !!m && net.connected;
+  $$('[data-online]').forEach((el) => {
+    el.classList.toggle('hidden', !on);
+    if (!on) return;
+    const playing = m.playing ? `<span class="op-play"> · <b>${m.playing}</b> jogando</span>` : '';
+    el.innerHTML = `<i class="live-dot"></i><span>${m.online <= 1 ? 'Só você online agora' : `<b>${m.online}</b> online${playing}`}</span>`;
+    el.title = 'Pessoas com o Guitar Villain aberto agora. “Jogando” = no meio de uma música (treino, carreira ou multiplayer).';
+  });
+}
+
+net.on('online', (m) => renderOnline(m));
+net.on('close', () => {
+  renderOnline(null);
+  if (!presence.retry) presenceRetry(); // (ao sair de uma sala já tem uma reconexão marcada)
+});
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(presence.hidden);
+  if (document.hidden) {
+    presence.hidden = setTimeout(() => {
+      if (document.hidden && app.mode !== 'online' && net.connected) net.close();
+    }, 60000);
+  } else if (!net.connected) {
+    presence.tries = 0;
+    presenceConnect();
+  }
+});
+presenceConnect();
 
 function playerName(id) {
   if (id === app.myId) return 'você';
@@ -693,11 +773,13 @@ $('#btn-start').onclick = () => {
 
 function leaveOnline() {
   net.send('leave');
-  net.close();
+  net.close(); // descarta mensagens da sala que ainda estejam a caminho
   setUrlRoom(null);
   app.mode = null;
   app.room = null;
   setBodyMode();
+  presence.tries = 0;
+  presenceRetry(300); // volta a conectar só para contar quem está online
 }
 
 $('#btn-leave').onclick = () => {
@@ -1045,6 +1127,19 @@ $('#touch-power').addEventListener('pointerdown', (e) => {
   app.game?.activatePower();
 });
 $('#game').addEventListener('contextmenu', (e) => e.preventDefault());
+// Celular: segurar o dedo numa nota longa não pode virar "selecionar texto", lupa ou menu do navegador.
+// Quando isso acontecia, o navegador cancelava o toque e a nota longa caía no meio.
+// (Os toques continuam chegando ao jogo: os eventos de ponteiro vêm antes destes.)
+const blockTouch = (e) => {
+  if (e.target.closest?.('#pause')) return; // os botões da pausa funcionam com o toque normal
+  if (e.cancelable) e.preventDefault();
+};
+for (const ev of ['touchstart', 'touchmove', 'touchend']) $('#screen-game').addEventListener(ev, blockTouch, { passive: false });
+for (const ev of ['selectstart', 'contextmenu', 'dragstart']) {
+  document.addEventListener(ev, (e) => {
+    if (document.body.classList.contains('in-game') && !e.target.closest?.('#pause')) e.preventDefault();
+  });
+}
 document.addEventListener('visibilitychange', () => {
   const g = app.game;
   if (document.hidden && g && (app.mode === 'solo' || app.mode === 'career') && !g.paused && !g.finished) togglePause();

@@ -48,7 +48,8 @@ Depois é só: **Multiplayer** → **Criar sala aberta** (ou **Criar sala de ban
 - **Combo:** a cada 10 acertos seguidos o multiplicador sobe, até x4. Errar, ou apertar sem nota, zera o combo.
 - **Poder Vilão:** as notas brancas com brilho roxo formam frases. Acerte a frase inteira e ganhe 25% de poder. Com 50% ou mais, aperte `Espaço` para dobrar os pontos (até x8).
 - **Plateia:** o medidor cai quando você erra. No treino, se zerar, você é vaiado para fora do palco. Isso pode ser desligado nas configurações.
-- **Celular/tablet:** toque nas cores na parte de baixo da pista. O botão ⚡ ativa o Poder Vilão.
+- **Celular/tablet:** toque nas cores na parte de baixo da pista. O botão ⚡ ativa o Poder Vilão. Durante a partida o navegador não seleciona texto nem abre menu quando você segura o dedo numa nota longa.
+- **Quem está online:** o menu principal e a tela do Multiplayer mostram quantas pessoas estão com o jogo aberto agora e quantas estão no meio de uma música (treino, carreira ou multiplayer). Duas abas no mesmo aparelho contam como uma pessoa. Uma aba escondida há mais de 1 minuto deixa de contar (a não ser que esteja numa sala). A contagem também sai em `/api/online`.
 
 ### Dificuldades
 
@@ -143,7 +144,8 @@ O volume é medido entre 250 Hz e 5 kHz, que é o que o ouvido percebe como "mai
 ### Jogando
 
 - Quando a música escolhida tem mais de uma pista, aparece **Seu instrumento** na sala, só com as que ela tem (Geral primeiro). Cada jogador escolhe a sua; dois podem escolher a mesma para disputar. O jogo lembra a sua preferência.
-- Todas as faixas tocam juntas. **Se você errar, some só o seu instrumento.** Num MP3 único não existe a faixa separada, então a música inteira fica abafada até você acertar de novo.
+- Todas as faixas tocam juntas, e **o seu instrumento fica um pouco mais alto** que os outros (uns 4 dB), para você se ouvir melhor. Na pista Geral e num MP3 único o volume fica igual para tudo.
+- **Se você errar, some só o seu instrumento.** Num MP3 único não existe a faixa separada, então a música inteira fica abafada até você acertar de novo.
 - **Bateria:** cada cor é uma peça, do grave ao agudo: verde bumbo, vermelho caixa, amarelo chimbal, azul tons, laranja pratos. Com menos cores, as peças parecidas dividem a mesma (no Médio, chimbal e pratos ficam no amarelo; no Fácil, os tons vão para a caixa).
 - Quem entra numa sala baixa as faixas da música escolhida, e só consegue clicar em **Estou pronto!** depois que elas chegam.
 - Os recordes são guardados por instrumento.
@@ -177,8 +179,8 @@ Nos testes com faixas separadas, o BPM e as batidas saíram exatos e 96 a 100% d
 
 ```
 server.js            servidor HTTP + WebSocket (salas abertas e de bandas, início sincronizado, placar ao vivo,
-                     ataques, resultado), admin (senha), músicas enviadas (/api/songs, /api/admin/…, /uploads/…)
-                     e configuração da carreira (/api/career)
+                     ataques, resultado, quem está online), admin (senha), músicas enviadas (/api/songs,
+                     /api/admin/…, /uploads/…), configuração da carreira (/api/career) e contagem (/api/online)
 uploads/             faixas enviadas, as notas de cada instrumento e career.json (criada sozinha, fora do git)
 senha-admin.txt      opcional: a senha do admin (fora do git)
 public/
@@ -189,7 +191,7 @@ public/
   js/main.js         menu, carreira, treino, salas online (inclusive banda contra banda) e resultados
   js/career.js       Modo Carreira: etapas liberadas, bis, progresso por dificuldade (no navegador)
   js/admin.js        painel do admin: envio e edição de músicas, editor da carreira
-  js/net.js          WebSocket + sincronização de relógio
+  js/net.js          WebSocket + sincronização de relógio (fica conectado desde que o jogo abre, para contar quem está online)
   js/music.js        acesso à música escolhida (todas vêm de library.js) e formatação de tempo
   js/analyze-core.js análise de MP3: ataques, BPM, batidas, altura e duração das notas (JS puro)
   js/analyze-worker.js  roda a análise num Web Worker, sem travar a tela

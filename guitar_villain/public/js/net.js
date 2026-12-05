@@ -7,6 +7,7 @@ export class Net {
     this.rtt = 0;
     this.samples = [];
     this.id = null;
+    this.connecting = null; // Promise da conexão em andamento
   }
 
   get connected() {
@@ -15,7 +16,9 @@ export class Net {
 
   connect() {
     if (this.connected) return Promise.resolve();
-    return new Promise((resolve, reject) => {
+    // já conectando: espera a mesma conexão (senão sobraria uma conexão aberta e esquecida)
+    if (this.connecting) return this.connecting;
+    const p = (this.connecting = new Promise((resolve, reject) => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${proto}://${location.host}/ws`);
       this.ws = ws;
@@ -32,6 +35,7 @@ export class Net {
         clearInterval(this.syncTimer);
         if (this.ws === ws) this.ws = null;
         if (opened) this.emit('close', {});
+        reject(new Error('Não foi possível conectar ao servidor.')); // (não faz nada se já tinha conectado)
       };
       ws.onmessage = (ev) => {
         let m;
@@ -47,10 +51,16 @@ export class Net {
         }
         this.emit(m.type, m);
       };
-    });
+    }));
+    const done = () => {
+      if (this.connecting === p) this.connecting = null;
+    };
+    p.then(done, done);
+    return p;
   }
 
   close() {
+    this.connecting = null;
     if (this.ws) {
       const ws = this.ws;
       this.ws = null;
