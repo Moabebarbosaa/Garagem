@@ -1,0 +1,850 @@
+'use strict';
+/**
+ * Guitar Villain — servidor
+ * Serve os arquivos do jogo (pasta public/) e cuida do multiplayer via WebSocket (/ws):
+ * salas com código, sincronização de relógio, início simultâneo, placar ao vivo,
+ * ataques do Modo Batalha e resultado final.
+ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+
+const PORT = Number(process.env.PORT) || 3000;
+const PORT_FIXED = !!process.env.PORT; // sem PORT definida, se a 3000 estiver ocupada tenta 3001, 3002…
+let currentPort = PORT;
+const HOST = process.env.HOST || '0.0.0.0'; // 0.0.0.0 = aceita conexões de outros aparelhos da rede
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const MAX_PLAYERS = 8;
+const START_DELAY_MS = 4000; // contagem regressiva antes da música
+const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const DIFFICULTIES = ['easy', 'medium', 'hard', 'expert'];
+const ATTACKS = ['nevoa', 'tremor', 'turbo', 'espelho'];
+// Músicas enviadas (MP3 + análise feita no navegador de quem enviou)
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
+const MAX_MP3_BYTES = 30 * 1024 * 1024; // por faixa
+const MAX_TOTAL_BYTES = 150 * 1024 * 1024; // todas as faixas de uma música
+const MAX_ANALYSIS_BYTES = 2 * 1024 * 1024;
+const UPLOAD_ID = /^up-[0-9a-f]{16}$/;
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+};
+
+/** Endereços IPv4 desta máquina na rede local (Wi-Fi/cabo primeiro). */
+function lanAddresses() {
+  const found = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const a of list || []) {
+      if ((a.family !== 'IPv4' && a.family !== 4) || a.internal || a.address.startsWith('169.254.')) continue;
+      if (/^(utun|awdl|llw|docker|veth|vmnet|bridge|br-|tun|tap)/.test(name)) continue;
+      found.push({ name, address: a.address });
+    }
+  }
+  const rank = (n) => (/^(en|eth|wlan|wl)/.test(n) ? 0 : 1);
+  found.sort((x, y) => rank(x.name) - rank(y.name) || x.name.localeCompare(y.name));
+  return found.map((f) => f.address);
+}
+
+/** @type {Map<string, any>} */
+const rooms = new Map();
+let nextPlayerId = 1;
+
+// ---------------------------------------------------------------- admin
+// Só o admin envia, renomeia e apaga músicas. A senha vem de ADMIN_SENHA, do arquivo senha-admin.txt
+// (na pasta do projeto, fora do git) ou, sem nenhum dos dois, é sorteada a cada vez que o servidor liga.
+const ADMIN_FILE = path.join(__dirname, 'senha-admin.txt');
+const ADMIN = (() => {
+  if (process.env.ADMIN_SENHA?.trim()) return { senha: process.env.ADMIN_SENHA.trim(), origem: 'pela variável ADMIN_SENHA' };
+  try {
+    const s = fs.readFileSync(ADMIN_FILE, 'utf8').trim();
+    if (s) return { senha: s, origem: 'pelo arquivo senha-admin.txt' };
+  } catch {}
+  return { senha: crypto.randomBytes(4).toString('hex'), origem: null };
+})();
+// o navegador do admin guarda este token (e não a senha); trocar a senha invalida o token
+const ADMIN_TOKEN = crypto.createHmac('sha256', ADMIN.senha).update('guitar-villain-admin').digest('hex');
+const loginFails = new Map(); // ip → { n, until }
+
+function sameSecret(a, b) {
+  const x = crypto.createHash('sha256').update(String(a)).digest();
+  const y = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(x, y);
+}
+
+function isAdmin(req) {
+  return sameSecret(req.headers['x-admin-token'] || '', ADMIN_TOKEN);
+}
+
+function clientIp(req) {
+  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+}
+
+async function handleLogin(req, res) {
+  const ip = clientIp(req);
+  const f = loginFails.get(ip);
+  if (f && f.n >= 8 && f.until > Date.now()) return sendJson(res, 429, { error: 'Muitas tentativas. Espere 10 minutos e tente de novo.' });
+  let senha = '';
+  try {
+    senha = JSON.parse((await readBody(req, 2048)).toString('utf8')).senha;
+  } catch {}
+  if (typeof senha === 'string' && sameSecret(senha.trim(), ADMIN.senha)) {
+    loginFails.delete(ip);
+    return sendJson(res, 200, { token: ADMIN_TOKEN });
+  }
+  const g = f && f.until > Date.now() ? f : { n: 0 };
+  g.n++;
+  g.until = Date.now() + 10 * 60 * 1000;
+  loginFails.set(ip, g);
+  sendJson(res, 403, { error: 'Senha errada.' });
+}
+
+// ---------------------------------------------------------------- músicas enviadas
+const PARTS = ['full', 'guitar', 'bass', 'keys', 'drums']; // full = Geral (a música inteira, de instrumento em instrumento)
+const STEM_KEY = /^(mix|guitar|bass|keys|drums|vocals\d?|other\d?)$/;
+/** @type {Map<string, object>} id → resumo da música (o que aparece na lista) */
+const library = new Map();
+
+/** Formato 1 (MP3 único, versão anterior) → formato 2 (faixas + uma pista por instrumento). */
+function upgrade(id, data) {
+  if (data.v === 2) return data;
+  return {
+    v: 2, title: data.title, artist: data.artist, bpm: data.bpm, duration: data.duration, previewT: data.previewT,
+    beats: data.beats, addedAt: data.addedAt,
+    stems: [{ key: 'mix', ext: 'mp3', file: `${id}.mp3` }],
+    parts: { guitar: { stars: data.stars, notes: data.notes } },
+  };
+}
+
+function readSong(id) {
+  return upgrade(id, JSON.parse(fs.readFileSync(path.join(UPLOAD_DIR, `${id}.json`), 'utf8')));
+}
+
+function loadLibrary() {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  for (const name of fs.readdirSync(UPLOAD_DIR)) {
+    const id = name.replace(/\.json$/, '');
+    if (!name.endsWith('.json') || !UPLOAD_ID.test(id)) continue;
+    try {
+      const data = readSong(id);
+      if (!data.stems.every((st) => fs.existsSync(path.join(UPLOAD_DIR, st.file)))) throw new Error('faltam faixas');
+      library.set(id, summary(id, data));
+    } catch (err) {
+      console.warn(`   Ignorando ${name}: ${err.message}.`);
+    }
+  }
+}
+
+function summary(id, data) {
+  const parts = PARTS.filter((k) => data.parts[k]).map((k) => ({ key: k, stars: data.parts[k].stars }));
+  return {
+    id,
+    title: data.title,
+    artist: data.artist,
+    bpm: data.bpm,
+    duration: data.duration,
+    stars: parts[0].stars,
+    parts,
+    stems: data.stems.map((st) => st.key),
+    files: data.stems.map((st) => st.file),
+    addedAt: data.addedAt,
+  };
+}
+
+/** Resumo sem os nomes dos arquivos (esses só o servidor usa). */
+function publicSummary({ files, ...rest }) {
+  return rest;
+}
+
+/** Instrumentos tocáveis de uma música escolhida na sala (as da casa só têm guitarra). */
+function songParts(song) {
+  if (song?.id?.startsWith('up-')) return library.get(song.id)?.parts.map((p) => p.key) || ['guitar'];
+  return ['guitar'];
+}
+
+/** Instrumento de quem não escolheu (ou escolheu um que a música não tem): Geral, senão guitarra. */
+function defaultPart(parts) {
+  return ['full', 'guitar'].find((k) => parts.includes(k)) || parts[0];
+}
+
+function cleanText(v, max) {
+  return String(v ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, max);
+}
+
+function finite(v, min, max) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < min || n > max) throw new Error('número fora do intervalo');
+  return n;
+}
+
+// nota = [tempo, duração, altura MIDI (na bateria: peças), semicolcheia, acorde (0/1), frase de Poder Vilão (-1 = nenhuma),
+//         e, só na Geral, de que faixa veio (0 guitarra, 1 baixo, 2 teclado, 3 bateria, 4 música inteira)]
+function cleanNotes(list) {
+  if (!Array.isArray(list) || list.length > 20000) throw new Error('quantidade de notas inválida');
+  return list.map((n) => {
+    if (!Array.isArray(n) || (n.length !== 6 && n.length !== 7)) throw new Error('nota inválida');
+    const out = [finite(n[0], 0, 960), finite(n[1], 0, 30), Math.round(finite(n[2], 0, 127)), Math.round(finite(n[3], 0, 1e6)), n[4] ? 1 : 0, Math.round(finite(n[5], -1, 1000))];
+    if (n.length === 7) out.push(Math.round(finite(n[6], 0, 4)));
+    return out;
+  });
+}
+
+/** Confere a análise enviada pelo navegador do admin e monta uma cópia só com os campos esperados. */
+function cleanAnalysis(a) {
+  if (!a || (a.v !== 1 && a.v !== 2) || !Array.isArray(a.beats)) throw new Error('formato desconhecido');
+  if (a.beats.length < 4 || a.beats.length > 10000) throw new Error('batidas inválidas');
+  const duration = finite(a.duration, 5, 900);
+  const out = {
+    v: 2,
+    title: cleanText(a.title, 60) || 'Música sem nome',
+    artist: cleanText(a.artist, 60),
+    bpm: Math.round(finite(a.bpm, 20, 400) * 100) / 100,
+    duration,
+    previewT: finite(a.previewT, 0, duration),
+    beats: a.beats.map((t) => finite(t, -60, 960)),
+    stems: [],
+    parts: {},
+  };
+  if (a.v === 1) {
+    out.stems = [{ key: 'mix', ext: 'mp3', size: null }];
+    out.parts.guitar = { stars: Math.round(finite(a.stars, 1, 5)), notes: cleanNotes(a.notes) };
+  } else {
+    if (!Array.isArray(a.stems) || a.stems.length < 1 || a.stems.length > 8) throw new Error('quantidade de faixas inválida');
+    const seen = new Set();
+    for (const st of a.stems) {
+      const key = String(st?.key);
+      if (!STEM_KEY.test(key) || seen.has(key)) throw new Error(`faixa "${key}" inválida ou repetida`);
+      if (st.ext !== 'mp3' && st.ext !== 'm4a') throw new Error('as faixas precisam ser MP3 ou M4A');
+      seen.add(key);
+      out.stems.push({ key, ext: st.ext, size: Math.round(finite(st.size, 1, MAX_MP3_BYTES)) });
+    }
+    if (seen.has('mix') && out.stems.length > 1) throw new Error('"mix" só vale para MP3 único');
+    for (const key of PARTS) {
+      const pt = a.parts?.[key];
+      if (!pt) continue;
+      if (key !== 'full' && !seen.has(key) && !(key === 'guitar' && seen.has('mix'))) throw new Error(`a pista de ${key} não tem faixa de áudio`);
+      const notes = cleanNotes(pt.notes);
+      if (notes.length >= 8) out.parts[key] = { stars: Math.round(finite(pt.stars, 1, 5)), notes };
+    }
+  }
+  if (!Object.keys(out.parts).length) throw new Error('nenhum instrumento com notas suficientes');
+  return out;
+}
+
+function audioExt(buf) {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) return 'mp3'; // "ID3"
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) return 'mp3'; // sincronismo de quadro MPEG
+  if (buf.toString('latin1', 4, 8) === 'ftyp') return 'm4a';
+  return null;
+}
+
+function sendJson(res, status, obj) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache' });
+  res.end(JSON.stringify(obj));
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const declared = Number(req.headers['content-length'] || 0);
+    if (declared > limit) {
+      req.resume();
+      return reject(Object.assign(new Error('grande demais'), { status: 413 }));
+    }
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        req.destroy();
+        reject(Object.assign(new Error('grande demais'), { status: 413 }));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * POST /api/songs — só o admin. Corpo binário: "GVS2" + tamanho do JSON (uint32, big-endian) + JSON da análise
+ * + os bytes de cada faixa, na ordem de stems (cada uma com o seu size). "GVS1" é o formato antigo (um MP3 só).
+ * Tudo numa requisição só, para não sobrar faixa sem análise (ou o contrário) se a conexão cair no meio.
+ */
+async function handleUpload(req, res) {
+  if (!isAdmin(req)) return sendJson(res, 403, { error: 'Só o admin pode enviar músicas. Entre como admin de novo.' });
+  let body;
+  try {
+    body = await readBody(req, 8 + MAX_ANALYSIS_BYTES + MAX_TOTAL_BYTES);
+  } catch (err) {
+    return sendJson(res, err.status || 400, { error: `Envio grande demais (máximo de ${MAX_TOTAL_BYTES / 1048576} MB no total).` });
+  }
+  try {
+    const magic = body.length >= 8 ? body.toString('latin1', 0, 4) : '';
+    if (magic !== 'GVS1' && magic !== 'GVS2') throw new Error('envio em formato desconhecido');
+    const jsonLen = body.readUInt32BE(4);
+    if (jsonLen > MAX_ANALYSIS_BYTES || 8 + jsonLen >= body.length) throw new Error('análise grande demais');
+    const analysis = cleanAnalysis(JSON.parse(body.toString('utf8', 8, 8 + jsonLen)));
+    // separa as faixas
+    let pos = 8 + jsonLen;
+    const audio = [];
+    for (const st of analysis.stems) {
+      const size = st.size ?? body.length - pos;
+      if (size > MAX_MP3_BYTES) throw new Error('uma das faixas passa de 30 MB');
+      const bytes = body.subarray(pos, pos + size);
+      if (bytes.length !== size) throw new Error('faixa incompleta');
+      const ext = audioExt(bytes);
+      if (!ext) throw new Error(`a faixa "${st.key}" não parece MP3 nem M4A`);
+      st.ext = ext;
+      audio.push(bytes);
+      pos += size;
+    }
+    if (pos !== body.length) throw new Error('sobraram bytes no envio');
+    const hash = crypto.createHash('sha256');
+    for (const bytes of audio) hash.update(bytes);
+    const id = 'up-' + hash.digest('hex').slice(0, 16);
+    const replaced = library.has(id); // o mesmo áudio de novo: atualiza as notas e o título
+    analysis.stems.forEach((st, i) => {
+      st.file = st.key === 'mix' ? `${id}.mp3` : `${id}.${st.key}.${st.ext}`;
+      delete st.size;
+      const file = path.join(UPLOAD_DIR, st.file);
+      if (!fs.existsSync(file)) fs.writeFileSync(file, audio[i]);
+    });
+    analysis.addedAt = Date.now();
+    const jsonPath = path.join(UPLOAD_DIR, `${id}.json`);
+    fs.writeFileSync(`${jsonPath}.tmp`, JSON.stringify(analysis));
+    fs.renameSync(`${jsonPath}.tmp`, jsonPath);
+    library.set(id, summary(id, analysis));
+    const parts = Object.keys(analysis.parts).join(', ');
+    console.log(`   🎵 Música nova: ${analysis.title}${analysis.artist ? ` — ${analysis.artist}` : ''} (${id}; ${parts})`);
+    sendJson(res, 200, { song: publicSummary(library.get(id)), replaced });
+  } catch (err) {
+    sendJson(res, 400, { error: `Não consegui salvar a música: ${err.message}.` });
+  }
+}
+
+/** PATCH /api/songs/:id (título e artista) e DELETE /api/songs/:id — só o admin. */
+async function handleSongAdmin(req, res, id) {
+  if (!isAdmin(req)) return sendJson(res, 403, { error: 'Só o admin pode mexer nas músicas.' });
+  if (!library.has(id)) return sendJson(res, 404, { error: 'Essa música não existe mais.' });
+  if (req.method === 'DELETE') {
+    const files = [`${id}.json`, ...library.get(id).files];
+    library.delete(id);
+    for (const f of files) fs.rm(path.join(UPLOAD_DIR, f), { force: true }, () => {});
+    // salas que estavam com essa música voltam para a padrão
+    for (const room of rooms.values()) {
+      if (room.song.id !== id || room.state !== 'lobby') continue;
+      room.song = { id: 'riff-do-vilao', seed: 0 };
+      for (const p of room.players.values()) p.instrument = 'guitar';
+      broadcast(room, snapshot(room));
+    }
+    console.log(`   🗑  Música apagada: ${id}`);
+    return sendJson(res, 200, { ok: true });
+  }
+  try {
+    const patch = JSON.parse((await readBody(req, 4096)).toString('utf8'));
+    const data = readSong(id);
+    if (patch.title !== undefined) data.title = cleanText(patch.title, 60) || data.title;
+    if (patch.artist !== undefined) data.artist = cleanText(patch.artist, 60);
+    const jsonPath = path.join(UPLOAD_DIR, `${id}.json`);
+    fs.writeFileSync(`${jsonPath}.tmp`, JSON.stringify(data));
+    fs.renameSync(`${jsonPath}.tmp`, jsonPath);
+    library.set(id, summary(id, data));
+    sendJson(res, 200, { song: publicSummary(library.get(id)) });
+  } catch (err) {
+    sendJson(res, 400, { error: `Não consegui salvar: ${err.message}.` });
+  }
+}
+
+function serveUpload(pathname, res) {
+  const m = /^\/uploads\/((up-[0-9a-f]{16})(?:\.[a-z0-9]+)?\.(mp3|m4a|json))$/.exec(pathname);
+  const meta = m && library.get(m[2]);
+  if (!meta || (m[3] !== 'json' && !meta.files.includes(m[1])) || (m[3] === 'json' && m[1] !== `${m[2]}.json`)) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Não encontrado');
+    return;
+  }
+  if (m[3] === 'json') {
+    try {
+      return sendJson(res, 200, readSong(m[2]));
+    } catch {
+      res.writeHead(500).end();
+      return;
+    }
+  }
+  fs.readFile(path.join(UPLOAD_DIR, m[1]), (err, data) => {
+    if (err) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Não encontrado');
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': m[3] === 'mp3' ? 'audio/mpeg' : 'audio/mp4',
+      'content-length': data.length,
+      // o nome da faixa tem o hash do conteúdo, então ela nunca muda
+      'cache-control': 'public, max-age=31536000, immutable',
+    });
+    res.end(data);
+  });
+}
+
+// ---------------------------------------------------------------- HTTP
+const server = http.createServer((req, res) => {
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+  } catch {
+    res.writeHead(400).end();
+    return;
+  }
+  if (pathname === '/api/songs') {
+    if (req.method === 'POST') return handleUpload(req, res);
+    const list = [...library.values()].sort((a, b) => b.addedAt - a.addedAt).map(publicSummary);
+    return sendJson(res, 200, { songs: list });
+  }
+  const songRoute = /^\/api\/songs\/(up-[0-9a-f]{16})$/.exec(pathname);
+  if (songRoute && (req.method === 'DELETE' || req.method === 'PATCH')) return handleSongAdmin(req, res, songRoute[1]);
+  if (pathname === '/api/admin/login' && req.method === 'POST') return handleLogin(req, res);
+  if (pathname === '/api/admin/check') return sendJson(res, 200, { admin: isAdmin(req) });
+  if (pathname.startsWith('/uploads/')) return serveUpload(pathname, res);
+  if (pathname === '/api/info') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-cache' });
+    res.end(JSON.stringify({ port: currentPort, lan: lanAddresses() }));
+    return;
+  }
+  if (pathname === '/health') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, rooms: rooms.size }));
+    return;
+  }
+  if (pathname.endsWith('/')) pathname += 'index.html';
+  const file = path.normalize(path.join(PUBLIC_DIR, pathname));
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) {
+    res.writeHead(403).end();
+    return;
+  }
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Não encontrado');
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': MIME[path.extname(file)] || 'application/octet-stream',
+      'cache-control': 'no-cache',
+    });
+    res.end(data);
+  });
+});
+
+// ---------------------------------------------------------------- helpers
+function send(ws, msg) {
+  if (ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+
+function broadcast(room, msg) {
+  const data = JSON.stringify(msg);
+  for (const p of room.players.values()) if (p.ws.readyState === 1) p.ws.send(data);
+}
+
+function makeCode() {
+  let code;
+  do {
+    code = Array.from({ length: 4 }, () => LETTERS[Math.floor(Math.random() * LETTERS.length)]).join('');
+  } while (rooms.has(code));
+  return code;
+}
+
+function cleanName(v) {
+  const s = String(v ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 16);
+  return s || 'Vilão';
+}
+
+function cleanColor(v) {
+  return /^#[0-9a-f]{6}$/i.test(String(v)) ? String(v) : '#ff2e88';
+}
+
+function num(v, min, max, def = 0) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, n));
+}
+
+function intList(v, max = 300) {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, max).map((x) => Math.floor(Number(x))).filter((x) => Number.isInteger(x) && x >= 0 && x < 100000);
+}
+
+function cleanSong(v) {
+  const id = String(v?.id ?? '').slice(0, 40).replace(/[^a-z0-9-]/gi, '');
+  const seed = Math.floor(num(v?.seed, 0, 2 ** 31 - 1, 0));
+  return id ? { id, seed } : null;
+}
+
+function snapshot(room) {
+  return {
+    type: 'room',
+    code: room.code,
+    hostId: room.hostId,
+    state: room.state,
+    song: room.song,
+    battle: room.battle,
+    players: [...room.players.values()].map((p) => ({
+      id: p.id,
+      name: p.name,
+      color: p.color,
+      difficulty: p.difficulty,
+      instrument: p.instrument,
+      ready: p.ready,
+      inGame: room.state === 'playing' && room.roster.includes(p.id),
+    })),
+  };
+}
+
+function freshLive() {
+  return { score: 0, combo: 0, mult: 1, rock: 0.5, power: 0, pa: false, el: false, hits: [], misses: [], dirty: true };
+}
+
+// ---------------------------------------------------------------- salas
+function createRoom(player) {
+  const room = {
+    code: makeCode(),
+    hostId: player.id,
+    players: new Map(),
+    state: 'lobby',
+    song: { id: 'riff-do-vilao', seed: 0 },
+    battle: false,
+    roster: [],
+    startAt: 0,
+    endTimer: null,
+  };
+  rooms.set(room.code, room);
+  joinRoom(room, player);
+  return room;
+}
+
+function joinRoom(room, player) {
+  player.room = room;
+  if (!songParts(room.song).includes(player.instrument)) player.instrument = defaultPart(songParts(room.song));
+  player.ready = false;
+  player.live = freshLive();
+  player.final = null;
+  room.players.set(player.id, player);
+  broadcast(room, snapshot(room));
+}
+
+function leaveRoom(player) {
+  const room = player.room;
+  if (!room) return;
+  room.players.delete(player.id);
+  player.room = null;
+  room.roster = room.roster.filter((id) => id !== player.id);
+  if (room.players.size === 0) {
+    clearTimeout(room.endTimer);
+    rooms.delete(room.code);
+    return;
+  }
+  if (room.hostId === player.id) room.hostId = room.players.keys().next().value;
+  broadcast(room, { type: 'feed', kind: 'left', name: player.name });
+  if (room.state === 'playing') maybeFinish(room);
+  broadcast(room, snapshot(room));
+}
+
+function startGame(room, duration) {
+  room.state = 'playing';
+  room.roster = [...room.players.keys()];
+  room.startAt = Date.now() + START_DELAY_MS;
+  for (const p of room.players.values()) {
+    p.live = freshLive();
+    p.final = null;
+    p.lastAttack = 0;
+  }
+  broadcast(room, {
+    type: 'start',
+    startAt: room.startAt,
+    song: room.song,
+    battle: room.battle,
+    roster: [...room.players.values()].map((p) => ({ id: p.id, name: p.name, color: p.color, difficulty: p.difficulty, instrument: p.instrument })),
+  });
+  broadcast(room, snapshot(room));
+  clearTimeout(room.endTimer);
+  room.endTimer = setTimeout(() => finishGame(room), START_DELAY_MS + duration * 1000 + 15000);
+}
+
+function maybeFinish(room) {
+  if (room.state !== 'playing') return;
+  const active = room.roster.map((id) => room.players.get(id)).filter(Boolean);
+  if (active.length === 0 || active.every((p) => p.final)) finishGame(room);
+}
+
+function finishGame(room) {
+  if (room.state !== 'playing') return;
+  clearTimeout(room.endTimer);
+  const ranking = room.roster
+    .map((id) => room.players.get(id))
+    .filter(Boolean)
+    .map((p) => {
+      const f = p.final || { score: p.live.score, hits: 0, total: 0, accuracy: 0, maxCombo: 0, perfects: 0, eliminated: p.live.el, elimTime: 0, incomplete: true };
+      return { id: p.id, name: p.name, color: p.color, difficulty: p.difficulty, instrument: p.instrument, ...f };
+    });
+  ranking.sort((a, b) => {
+    if (room.battle && a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+    if (room.battle && a.eliminated && b.eliminated && a.elimTime !== b.elimTime) return b.elimTime - a.elimTime;
+    return b.score - a.score;
+  });
+  broadcast(room, { type: 'results', ranking, battle: room.battle, song: room.song });
+  room.state = 'lobby';
+  room.roster = [];
+  for (const p of room.players.values()) p.ready = false;
+  broadcast(room, snapshot(room));
+}
+
+// placar ao vivo: 10x por segundo para salas em jogo
+setInterval(() => {
+  for (const room of rooms.values()) {
+    if (room.state !== 'playing') continue;
+    const players = [];
+    for (const id of room.roster) {
+      const p = room.players.get(id);
+      if (!p || !p.live.dirty) continue;
+      const l = p.live;
+      players.push({ id, score: l.score, combo: l.combo, mult: l.mult, rock: l.rock, power: l.power, pa: l.pa, el: l.el, hits: l.hits, misses: l.misses });
+      l.hits = [];
+      l.misses = [];
+      l.dirty = false;
+    }
+    if (players.length) broadcast(room, { type: 'live', players });
+  }
+}, 100);
+
+// ---------------------------------------------------------------- WebSocket
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+wss.on('error', () => {}); // erros de porta são tratados no servidor HTTP abaixo
+
+wss.on('connection', (ws) => {
+  const player = {
+    id: 'p' + nextPlayerId++,
+    ws,
+    name: 'Vilão',
+    color: '#ff2e88',
+    difficulty: 'medium',
+    instrument: 'guitar',
+    ready: false,
+    room: null,
+    live: freshLive(),
+    final: null,
+    lastAttack: 0,
+  };
+  ws.isAlive = true;
+  ws.on('pong', () => (ws.isAlive = true));
+  send(ws, { type: 'welcome', id: player.id, serverTime: Date.now() });
+
+  ws.on('message', (raw) => {
+    let m;
+    try {
+      m = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!m || typeof m.type !== 'string') return;
+    const room = player.room;
+    const isHost = room && room.hostId === player.id;
+
+    switch (m.type) {
+      case 'ping':
+        send(ws, { type: 'pong', t: m.t, s: Date.now() });
+        break;
+
+      case 'hello':
+        player.name = cleanName(m.name);
+        player.color = cleanColor(m.color);
+        if (DIFFICULTIES.includes(m.difficulty)) player.difficulty = m.difficulty;
+        if (room) broadcast(room, snapshot(room));
+        break;
+
+      case 'create':
+        if (room) leaveRoom(player);
+        createRoom(player);
+        break;
+
+      case 'join': {
+        const code = String(m.code || '').toUpperCase().trim();
+        const target = rooms.get(code);
+        if (!target) return send(ws, { type: 'error', code: 'not_found', msg: `Sala ${code || '?'} não encontrada.` });
+        if (target === room) return send(ws, snapshot(room));
+        if (target.players.size >= MAX_PLAYERS) return send(ws, { type: 'error', code: 'full', msg: 'Essa sala está cheia (máximo de 8 vilões).' });
+        if (room) leaveRoom(player);
+        joinRoom(target, player);
+        break;
+      }
+
+      case 'leave':
+        leaveRoom(player);
+        break;
+
+      case 'setSong': {
+        if (!isHost || room.state !== 'lobby') return;
+        const song = cleanSong(m.song);
+        if (!song) return;
+        if (song.id.startsWith('up-') && !library.has(song.id)) return send(ws, { type: 'error', code: 'no_song', msg: 'Essa música não está mais no servidor.' });
+        room.song = song;
+        const parts = songParts(song);
+        for (const p of room.players.values()) {
+          if (p.id !== room.hostId) p.ready = false;
+          if (!parts.includes(p.instrument)) p.instrument = defaultPart(parts);
+        }
+        broadcast(room, snapshot(room));
+        break;
+      }
+
+      case 'setBattle':
+        if (!isHost || room.state !== 'lobby') return;
+        room.battle = !!m.on;
+        broadcast(room, snapshot(room));
+        break;
+
+      case 'setDifficulty':
+        if (!room || room.state !== 'lobby' || !DIFFICULTIES.includes(m.difficulty)) return;
+        player.difficulty = m.difficulty;
+        broadcast(room, snapshot(room));
+        break;
+
+      case 'setInstrument':
+        if (!room || room.state !== 'lobby' || !songParts(room.song).includes(m.instrument)) return;
+        player.instrument = m.instrument;
+        broadcast(room, snapshot(room));
+        break;
+
+      case 'ready':
+        if (!room || room.state !== 'lobby') return;
+        player.ready = !!m.ready;
+        broadcast(room, snapshot(room));
+        break;
+
+      case 'start': {
+        if (!isHost || room.state !== 'lobby') return;
+        const notReady = [...room.players.values()].filter((p) => p.id !== room.hostId && !p.ready);
+        if (notReady.length) return send(ws, { type: 'error', code: 'not_ready', msg: `Esperando: ${notReady.map((p) => p.name).join(', ')}.` });
+        startGame(room, num(m.duration, 10, 900, 240));
+        break;
+      }
+
+      case 'progress': {
+        if (!room || room.state !== 'playing' || !room.roster.includes(player.id)) return;
+        const l = player.live;
+        l.score = Math.floor(num(m.score, 0, 1e9));
+        l.combo = Math.floor(num(m.combo, 0, 1e6));
+        l.mult = Math.floor(num(m.mult, 1, 8, 1));
+        l.rock = num(m.rock, 0, 1, 0.5);
+        l.power = num(m.power, 0, 1);
+        l.pa = !!m.pa;
+        l.el = l.el || !!m.el;
+        l.hits.push(...intList(m.hits));
+        l.misses.push(...intList(m.misses));
+        if (l.hits.length > 2000) l.hits = l.hits.slice(-2000);
+        if (l.misses.length > 2000) l.misses = l.misses.slice(-2000);
+        l.dirty = true;
+        break;
+      }
+
+      case 'attack': {
+        if (!room || room.state !== 'playing' || !room.battle || player.live.el) return;
+        const now = Date.now();
+        if (now - player.lastAttack < 3000) return;
+        const targets = room.roster
+          .map((id) => room.players.get(id))
+          .filter((p) => p && p.id !== player.id && !p.live.el);
+        if (!targets.length) return;
+        player.lastAttack = now;
+        targets.sort((a, b) => b.live.score - a.live.score);
+        const target = targets[0];
+        const kind = ATTACKS[Math.floor(Math.random() * ATTACKS.length)];
+        send(target.ws, { type: 'attacked', kind, from: player.id, fromName: player.name, duration: 7 });
+        broadcast(room, { type: 'feed', kind: 'attack', attack: kind, from: player.id, to: target.id });
+        break;
+      }
+
+      case 'eliminated':
+        if (!room || room.state !== 'playing') return;
+        if (!player.live.el) {
+          player.live.el = true;
+          player.live.dirty = true;
+          broadcast(room, { type: 'feed', kind: 'eliminated', id: player.id });
+        }
+        break;
+
+      case 'finish': {
+        if (!room || room.state !== 'playing' || !room.roster.includes(player.id) || player.final) return;
+        const s = m.stats || {};
+        player.final = {
+          score: Math.floor(num(s.score, 0, 1e9)),
+          hits: Math.floor(num(s.hits, 0, 1e5)),
+          total: Math.floor(num(s.total, 0, 1e5)),
+          accuracy: num(s.accuracy, 0, 100),
+          maxCombo: Math.floor(num(s.maxCombo, 0, 1e5)),
+          perfects: Math.floor(num(s.perfects, 0, 1e5)),
+          stars: Math.floor(num(s.stars, 0, 5)),
+          eliminated: !!s.eliminated || player.live.el,
+          elimTime: num(s.elimTime, 0, 1e4),
+        };
+        maybeFinish(room);
+        break;
+      }
+    }
+  });
+
+  ws.on('close', () => leaveRoom(player));
+  ws.on('error', () => {});
+});
+
+// derruba conexões mortas
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 30000);
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE' && !PORT_FIXED && currentPort < PORT + 20) {
+    console.log(`   Porta ${currentPort} ocupada, tentando ${currentPort + 1}…`);
+    currentPort++;
+    setTimeout(() => server.listen(currentPort, HOST), 150);
+    return;
+  }
+  if (err.code === 'EADDRINUSE') console.error(`\n❌ A porta ${currentPort} já está em uso. Feche o outro programa ou use outra porta, ex.: PORT=3001 npm start\n`);
+  else console.error(err);
+  process.exit(1);
+});
+
+server.on('listening', () => {
+  const lan = lanAddresses();
+  console.log('\n🎸 Guitar Villain no ar!\n');
+  console.log(`   Neste computador:  http://localhost:${currentPort}`);
+  if (lan.length) {
+    lan.forEach((ip, i) => console.log(`   Na rede local:     http://${ip}:${currentPort}${i === 0 ? '   ← mande este para quem está no mesmo Wi-Fi' : ''}`));
+  } else {
+    console.log('   (não achei um endereço de rede local: o computador está conectado ao Wi-Fi?)');
+  }
+  if (ADMIN.origem) console.log(`\n   Admin: senha definida ${ADMIN.origem}.`);
+  else {
+    console.log(`\n   🔑 Senha de admin desta vez: ${ADMIN.senha}`);
+    console.log('      (muda sempre que o servidor liga; para fixar, crie senha-admin.txt com a sua senha)');
+  }
+  console.log(`   Músicas enviadas: ${library.size} (pasta ${path.relative(process.cwd(), UPLOAD_DIR).startsWith('..') ? UPLOAD_DIR : path.relative(process.cwd(), UPLOAD_DIR)})`);
+  console.log('\n   Para desligar: feche esta janela ou aperte Ctrl+C\n');
+});
+
+loadLibrary();
+server.listen(currentPort, HOST);
