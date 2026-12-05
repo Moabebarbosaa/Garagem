@@ -129,6 +129,7 @@ export async function deleteSong(id) {
 /** id → { id, meta, song, state: 'idle'|'loading'|'ready'|'error', progress, error, promise } */
 const entries = new Map();
 let order = [];
+let listState = 'idle'; // lista do servidor: 'idle' | 'loading' | 'ready' | 'error'
 const listeners = new Set();
 
 export function onLibraryChange(fn) {
@@ -152,16 +153,34 @@ function entry(id) {
 
 /** Busca a lista de músicas enviadas no servidor. */
 export async function refreshLibrary() {
-  const r = await fetch('/api/songs', { cache: 'no-store' });
-  if (!r.ok) throw new Error(`Servidor respondeu ${r.status}`);
-  const { songs } = await r.json();
+  // ao atualizar uma lista que já chegou, não volta a mostrar "carregando"
+  if (listState !== 'ready') {
+    listState = 'loading';
+    emit();
+  }
+  let songs;
+  try {
+    const r = await fetch('/api/songs', { cache: 'no-store' });
+    if (!r.ok) throw new Error(`Servidor respondeu ${r.status}`);
+    ({ songs } = await r.json());
+  } catch (err) {
+    if (listState !== 'ready') listState = 'error';
+    emit();
+    throw err;
+  }
   for (const meta of songs) {
     const e = entry(meta.id);
     e.meta = meta;
     if (e.song) Object.assign(e.song, { title: meta.title, artist: meta.artist });
   }
   order = songs.map((s) => s.id);
+  listState = 'ready';
   emit();
+}
+
+/** Situação da lista de músicas do servidor: 'idle' | 'loading' | 'ready' | 'error'. */
+export function libraryState() {
+  return listState;
 }
 
 /** Músicas enviadas, da mais nova para a mais velha. */
@@ -196,7 +215,7 @@ export function uploadedSong(id) {
 }
 
 /**
- * Monta a música (mesmo formato das geradas pelo compositor) a partir da análise salva.
+ * Monta a música no formato do jogo a partir da análise salva.
  * stems: [{ key, buffer }] com o áudio de cada faixa (vazio enquanto não baixou).
  */
 export function songFromData(id, data, stems = []) {
@@ -544,7 +563,7 @@ export function previewCounts(data) {
   return out;
 }
 
-/** Estrelas de 1 a 5 pela densidade de notas no Expert, na mesma escala das músicas da casa. */
+/** Estrelas de 1 a 5 pela densidade de notas no Expert. */
 function starsFor(song, part) {
   const notes = buildChart(song, 'expert', part).notes;
   if (notes.length < 2) return 1;

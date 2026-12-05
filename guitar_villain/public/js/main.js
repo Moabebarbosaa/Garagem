@@ -1,13 +1,13 @@
 // Guitar Villain — telas, sala online e fluxo do jogo.
 import { AudioEngine } from './audio.js';
 import { Net } from './net.js';
-import { CATALOG, getSong, formatTime, STYLE_LABEL } from './music.js';
+import { getSong, formatTime, STYLE_LABEL } from './music.js';
 import { buildChart, DIFFS, DIFF_ORDER, PARTS, PART_LABEL, partsOf, pickPart } from './chart.js';
 import { Game, ATTACK_INFO } from './game.js';
 import { LANE_COLORS } from './highway.js';
 import { loadSettings, saveSettings, KEY_PRESETS, DEFAULTS, keyLabel, getBest, setBest } from './settings.js';
 import {
-  isUpload, refreshLibrary, libraryIds, libraryMeta, uploadStatus, ensureLoaded, onLibraryChange,
+  isUpload, refreshLibrary, libraryState, libraryIds, libraryMeta, uploadStatus, ensureLoaded, onLibraryChange,
   analyzeFiles, packSong, previewCounts, uploadSong, songFromData, tagsFromFileName, guessRoles, ROLES, ROLE_LABEL, MIN_PART_NOTES,
   isAdmin, checkAdmin, adminLogin, adminLogout, renameSong, deleteSong,
 } from './library.js';
@@ -15,7 +15,7 @@ import {
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-const songKey = (sel) => (sel.id === 'random' ? `random:${sel.seed}` : sel.id);
+const songKey = (sel) => sel?.id || '';
 // recorde de cada música, por instrumento (guitarra mantém a chave antiga)
 const recordKey = (sel, part) => (part && part !== 'guitar' ? `${songKey(sel)}:${part}` : songKey(sel));
 const stars = (n) => '★'.repeat(n) + '☆'.repeat(Math.max(0, 5 - n));
@@ -33,7 +33,7 @@ const app = {
   mode: null, // 'solo' | 'online'
   room: null,
   myId: null,
-  sel: { id: 'riff-do-vilao', seed: 0 },
+  sel: null, // música escolhida no modo solo ({ id, seed }); null = nenhuma ainda
   diff: settings.difficulty,
   part: settings.instrument || 'full',
   partReq: null, // último pedido de instrumento mandado ao servidor (evita repetir)
@@ -242,13 +242,15 @@ function renderRoom() {
   const online = app.mode === 'online';
   const r = app.room;
   const host = isHost();
+  // solo sem música escolhida (ou a escolhida foi apagada): fica com a enviada mais recentemente
+  if (!online && libraryIds().length && !libraryIds().includes(app.sel?.id)) app.sel = { id: libraryIds()[0], seed: 0 };
   const sel = currentSel();
   const me = online ? r.players.find((p) => p.id === app.myId) : null;
 
   // jogadores
-  const selSong = getSong(sel);
-  const multi = partsOf(selSong).length > 1;
-  const list = online ? r.players : [{ id: 'me', name: settings.name, color: settings.color, difficulty: app.diff, instrument: pickPart(selSong, settings.instrument || app.part) }];
+  const selSong = getSong(sel); // null = nenhuma música escolhida
+  const multi = !!selSong && partsOf(selSong).length > 1;
+  const list = online ? r.players : [{ id: 'me', name: settings.name, color: settings.color, difficulty: app.diff, instrument: selSong ? pickPart(selSong, settings.instrument || app.part) : app.part }];
   $('#players').innerHTML = list
     .map((p) => {
       const tags = [];
@@ -271,17 +273,19 @@ function renderRoom() {
   $('#battle-toggle').checked = !!r?.battle;
   $('#battle-toggle').disabled = !host;
   $('#song-host-hint').textContent = online ? (host ? '(você escolhe)' : '(o líder escolhe)') : '';
-  $('#btn-random').disabled = !host;
-  $('#seed').disabled = !host;
 
   renderSongs(sel, host);
   renderDiffs();
 
   prefetch(sel);
   const song = getSong(sel);
-  const pending = !!song.pending;
+  const noSong = !song;
+  const pending = !!song?.pending;
   renderParts(song, me);
-  if (pending) {
+  if (noSong) {
+    const hint = !libraryIds().length ? '' : host ? 'Escolha uma na lista.' : 'Esperando o líder escolher.';
+    $('#song-info').innerHTML = `<b>Nenhuma música escolhida</b>${hint ? `<br><span class="muted">${hint}</span>` : ''}`;
+  } else if (pending) {
     const st = uploadStatus(sel.id);
     const status =
       st.state === 'error'
@@ -302,20 +306,21 @@ function renderRoom() {
     readyBtn.classList.toggle('hidden', host);
     readyBtn.classList.toggle('ready-on', !!me?.ready);
     readyBtn.textContent = me?.ready ? '✓ Pronto! (clique para cancelar)' : 'Estou pronto!';
-    readyBtn.disabled = r.state !== 'lobby' || (pending && !me?.ready);
+    readyBtn.disabled = r.state !== 'lobby' || ((pending || noSong) && !me?.ready);
     startBtn.classList.toggle('hidden', !host);
     startBtn.textContent = 'Começar!';
     const waiting = r.players.filter((p) => p.id !== r.hostId && !p.ready);
-    startBtn.disabled = r.state !== 'lobby' || waiting.length > 0 || pending;
+    startBtn.disabled = r.state !== 'lobby' || waiting.length > 0 || pending || noSong;
     let hint;
     if (r.state !== 'lobby') hint = 'Tem uma partida rolando. Você entra na próxima.';
+    else if (noSong) hint = !libraryIds().length ? 'Sem música no servidor ainda.' : host ? 'Escolha uma música para começar.' : 'Esperando o líder escolher a música…';
     else if (pending) hint = 'Esperando a música terminar de baixar…';
     else if (host) hint = r.players.length === 1 ? 'Você está sozinho na sala. Mande o código pros amigos ou comece assim mesmo.' : waiting.length ? `Esperando: ${waiting.map((p) => p.name).join(', ')}.` : 'Todo mundo pronto. Solta o som!';
     else hint = me?.ready ? 'Esperando o líder começar…' : 'Escolha a dificuldade e clique em “Estou pronto!”.';
     $('#start-hint').textContent = hint;
   } else {
     startBtn.classList.remove('hidden');
-    startBtn.disabled = pending;
+    startBtn.disabled = pending || noSong;
     startBtn.textContent = 'Tocar!';
     $('#start-hint').textContent = `Teclas: ${settings.keys.slice(0, DIFFS[app.diff].lanes).map(keyLabel).join(' ')} · Poder Vilão: ${keyLabel(settings.powerKey)}`;
   }
@@ -332,6 +337,11 @@ function drumLegend(lanes) {
 
 /** "Seu instrumento": só aparece quando a música tem mais de um instrumento tocável. */
 function renderParts(song, me) {
+  if (!song) {
+    if (app.mode === 'online') app.part = me?.instrument || 'guitar';
+    $('#parts-box').classList.add('hidden');
+    return;
+  }
   const parts = partsOf(song);
   const want = settings.instrument || 'full';
   if (app.mode === 'online') {
@@ -365,26 +375,37 @@ $('#parts').addEventListener('click', (e) => {
   renderRoom();
 });
 
+/** Por que a lista de músicas está vazia. */
+function emptyLibraryMsg() {
+  const st = libraryState();
+  if (st === 'error') return 'Não consegui buscar as músicas no servidor. <button class="link" data-retry-list>tentar de novo</button>';
+  if (st !== 'ready') return 'Carregando as músicas…';
+  return isAdmin() ? 'Nenhuma música enviada ainda. Envie a primeira com o botão abaixo.' : 'Nenhuma música enviada ainda. Peça para o admin enviar uma.';
+}
+
+/** Lista de músicas: só as enviadas pelo admin, da mais nova para a mais velha. */
 function renderSongs(sel, canPick) {
-  const items = CATALOG.map((d) => ({ id: d.id, seed: 0 }));
-  const uploads = libraryIds();
-  if (isUpload(sel.id) && !uploads.includes(sel.id)) uploads.unshift(sel.id);
-  for (const id of uploads) items.push({ id, seed: 0 });
-  if (sel.id === 'random') items.push(sel);
+  const ids = libraryIds();
+  // a música da sala pode chegar antes da lista
+  if (isUpload(sel?.id) && !ids.includes(sel.id)) ids.unshift(sel.id);
+  const items = ids.map((id) => ({ id, seed: 0 }));
   app.songItems = items;
   const list = $('#songs');
+  if (!items.length) {
+    list.innerHTML = `<li class="empty">${emptyLibraryMsg()}</li>`;
+    return;
+  }
   const scroll = list.scrollTop;
   list.innerHTML = items
     .map((it, k) => {
       const s = getSong(it);
       const key = songKey(it);
       const on = app.previewing === key;
-      const up = isUpload(it.id);
-      const st = up ? uploadStatus(it.id) : null;
-      const loading = up && st.state === 'loading' ? ` · <span class="loading">${Math.round(st.progress * 100)}%</span>` : '';
-      const kind = up && partsOf(s).length > 1 ? partsOf(s).map((k) => PART_LABEL[k]).join(', ') : STYLE_LABEL[s.style];
+      const st = uploadStatus(it.id);
+      const loading = st.state === 'loading' ? ` · <span class="loading">${Math.round(st.progress * 100)}%</span>` : '';
+      const kind = partsOf(s).length > 1 ? partsOf(s).map((k) => PART_LABEL[k]).join(', ') : STYLE_LABEL[s.style];
       return `<li data-k="${k}" class="${key === songKey(sel) ? 'sel' : ''} ${canPick ? '' : 'locked'}">
-        <span class="st">${esc(s.title)}${up ? '<span class="tag-mp3">MP3</span>' : ''}</span>
+        <span class="st">${esc(s.title)}</span>
         <span class="sa">${esc(s.artist || 'Artista desconhecido')} · ${kind}${loading}</span>
         <span class="meta"><span class="stars">${stars(s.stars)}</span><br>${s.bpm} BPM · ${formatTime(s.duration)}</span>
         <button class="play ${on ? 'on' : ''}" data-play="${k}" title="Ouvir prévia">${on ? '■' : '▶'}</button>
@@ -397,10 +418,11 @@ function renderSongs(sel, canPick) {
 $('#song-info').addEventListener('click', (e) => {
   if (!e.target.closest('#btn-retry-song')) return;
   const sel = currentSel();
-  if (isUpload(sel.id)) ensureLoaded(sel.id, audio.ensure()).catch(() => {});
+  if (isUpload(sel?.id)) ensureLoaded(sel.id, audio.ensure()).catch(() => {});
 });
 
 $('#songs').addEventListener('click', (e) => {
+  if (e.target.closest('[data-retry-list]')) return loadLibrary();
   const play = e.target.closest('[data-play]');
   if (play) {
     togglePreview(app.songItems[+play.dataset.play]);
@@ -419,13 +441,6 @@ function pickSong(sel) {
     renderRoom();
   }
 }
-
-$('#btn-random').onclick = () => {
-  if (!isHost()) return;
-  const seed = parseInt($('#seed').value, 10) || 1 + Math.floor(Math.random() * 999999);
-  $('#seed').value = seed;
-  pickSong({ id: 'random', seed });
-};
 
 function togglePreview(sel) {
   const key = songKey(sel);
@@ -483,9 +498,10 @@ $('#btn-ready').onclick = () => {
 };
 
 $('#btn-start').onclick = () => {
-  if (app.mode === 'online') {
-    net.send('start', { duration: getSong(app.room.song).duration });
-  } else startSolo();
+  const song = getSong(currentSel());
+  if (!song || song.pending) return;
+  if (app.mode === 'online') net.send('start', { duration: song.duration });
+  else startSolo();
 };
 
 $('#btn-leave').onclick = () => {
@@ -539,6 +555,7 @@ function launchGame({ song, chart, part, mode, opponents, battle, startCtx }) {
 
 function startSolo() {
   const song = getSong(app.sel);
+  if (!song || song.pending) return;
   const part = pickPart(song, app.part);
   const chart = buildChart(song, app.diff, part);
   const ctx = audio.ensure();
@@ -547,7 +564,7 @@ function startSolo() {
 
 async function startOnline(m) {
   const me = m.roster.find((p) => p.id === app.myId);
-  if (!me) return;
+  if (!me || !getSong(m.song)) return;
   if (getSong(m.song).pending) {
     toast('Terminando de baixar a música…');
     try {
@@ -1151,7 +1168,7 @@ $('#admin-songs').addEventListener('click', async (e) => {
       }, 3000);
     } else {
       await deleteSong(id);
-      if (app.sel.id === id) app.sel = { id: 'riff-do-vilao', seed: 0 };
+      if (app.sel?.id === id) app.sel = null; // o solo passa para a mais nova que sobrou
       toast('Música apagada.');
     }
   } catch (err) {

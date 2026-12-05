@@ -164,10 +164,27 @@ function publicSummary({ files, ...rest }) {
   return rest;
 }
 
-/** Instrumentos tocáveis de uma música escolhida na sala (as da casa só têm guitarra). */
+/** Instrumentos tocáveis da música escolhida na sala (sem música: só guitarra). */
 function songParts(song) {
-  if (song?.id?.startsWith('up-')) return library.get(song.id)?.parts.map((p) => p.key) || ['guitar'];
-  return ['guitar'];
+  return library.get(song?.id)?.parts.map((p) => p.key) || ['guitar'];
+}
+
+/** Música de uma sala nova (ou que perdeu a sua): a enviada mais recentemente; null se o servidor não tem nenhuma. */
+function defaultSong() {
+  let newest = null;
+  for (const s of library.values()) if (!newest || (s.addedAt || 0) > (newest.addedAt || 0)) newest = s;
+  return newest ? { id: newest.id, seed: 0 } : null;
+}
+
+/** Troca a música da sala: quem não é o líder deixa de estar pronto, e quem tocava um instrumento que ela não tem passa para o padrão. */
+function setRoomSong(room, song) {
+  room.song = song;
+  const parts = songParts(song);
+  for (const p of room.players.values()) {
+    if (p.id !== room.hostId) p.ready = false;
+    if (!parts.includes(p.instrument)) p.instrument = defaultPart(parts);
+  }
+  broadcast(room, snapshot(room));
 }
 
 /** Instrumento de quem não escolheu (ou escolheu um que a música não tem): Geral, senão guitarra. */
@@ -324,6 +341,8 @@ async function handleUpload(req, res) {
     fs.writeFileSync(`${jsonPath}.tmp`, JSON.stringify(analysis));
     fs.renameSync(`${jsonPath}.tmp`, jsonPath);
     library.set(id, summary(id, analysis));
+    // salas que estavam sem música (o servidor não tinha nenhuma) ficam com esta
+    for (const room of rooms.values()) if (!room.song && room.state === 'lobby') setRoomSong(room, { id, seed: 0 });
     const parts = Object.keys(analysis.parts).join(', ');
     console.log(`   🎵 Música nova: ${analysis.title}${analysis.artist ? ` — ${analysis.artist}` : ''} (${id}; ${parts})`);
     sendJson(res, 200, { song: publicSummary(library.get(id)), replaced });
@@ -340,12 +359,9 @@ async function handleSongAdmin(req, res, id) {
     const files = [`${id}.json`, ...library.get(id).files];
     library.delete(id);
     for (const f of files) fs.rm(path.join(UPLOAD_DIR, f), { force: true }, () => {});
-    // salas que estavam com essa música voltam para a padrão
+    // salas que estavam com essa música passam para a mais nova que sobrou (ou ficam sem música)
     for (const room of rooms.values()) {
-      if (room.song.id !== id || room.state !== 'lobby') continue;
-      room.song = { id: 'riff-do-vilao', seed: 0 };
-      for (const p of room.players.values()) p.instrument = 'guitar';
-      broadcast(room, snapshot(room));
+      if (room.song?.id === id && room.state === 'lobby') setRoomSong(room, defaultSong());
     }
     console.log(`   🗑  Música apagada: ${id}`);
     return sendJson(res, 200, { ok: true });
@@ -519,7 +535,7 @@ function createRoom(player) {
     hostId: player.id,
     players: new Map(),
     state: 'lobby',
-    song: { id: 'riff-do-vilao', seed: 0 },
+    song: defaultSong(), // null = o servidor ainda não tem músicas
     battle: false,
     roster: [],
     startAt: 0,
@@ -603,7 +619,9 @@ function finishGame(room) {
   room.state = 'lobby';
   room.roster = [];
   for (const p of room.players.values()) p.ready = false;
-  broadcast(room, snapshot(room));
+  // a música foi apagada durante a partida: passa para a mais nova que sobrou
+  if (room.song && !library.has(room.song.id)) setRoomSong(room, defaultSong());
+  else broadcast(room, snapshot(room));
 }
 
 // placar ao vivo: 10x por segundo para salas em jogo
@@ -693,14 +711,8 @@ wss.on('connection', (ws) => {
         if (!isHost || room.state !== 'lobby') return;
         const song = cleanSong(m.song);
         if (!song) return;
-        if (song.id.startsWith('up-') && !library.has(song.id)) return send(ws, { type: 'error', code: 'no_song', msg: 'Essa música não está mais no servidor.' });
-        room.song = song;
-        const parts = songParts(song);
-        for (const p of room.players.values()) {
-          if (p.id !== room.hostId) p.ready = false;
-          if (!parts.includes(p.instrument)) p.instrument = defaultPart(parts);
-        }
-        broadcast(room, snapshot(room));
+        if (!library.has(song.id)) return send(ws, { type: 'error', code: 'no_song', msg: 'Essa música não está mais no servidor.' });
+        setRoomSong(room, song);
         break;
       }
 
@@ -730,6 +742,7 @@ wss.on('connection', (ws) => {
 
       case 'start': {
         if (!isHost || room.state !== 'lobby') return;
+        if (!library.has(room.song?.id)) return send(ws, { type: 'error', code: 'no_song', msg: 'Escolha uma música antes de começar.' });
         const notReady = [...room.players.values()].filter((p) => p.id !== room.hostId && !p.ready);
         if (notReady.length) return send(ws, { type: 'error', code: 'not_ready', msg: `Esperando: ${notReady.map((p) => p.name).join(', ')}.` });
         startGame(room, num(m.duration, 10, 900, 240));

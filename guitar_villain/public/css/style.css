@@ -193,13 +193,11 @@ input[type='range'] { accent-color: var(--accent); width: 100%; }
 .songs .play:hover { background: rgba(255, 255, 255, 0.14); }
 .songs .play.on { background: var(--accent); border-color: var(--accent); }
 .songs { max-height: min(56vh, 620px); overflow-y: auto; padding-right: 4px; }
-.songs .tag-mp3 { font-size: 10px; padding: 1px 6px; border-radius: 6px; background: rgba(34, 211, 238, 0.16); color: #a5f3fc; margin-left: 6px; vertical-align: 2px; letter-spacing: 0.05em; }
+.songs li.empty { display: block; cursor: default; color: var(--muted); font-size: 14px; line-height: 1.5; border-style: dashed; }
+.songs li.empty:hover { border-color: var(--line); }
 .songs .loading { color: #a5f3fc; }
-.random-row { display: flex; gap: 8px; }
 .upload-row { display: flex; margin-top: 8px; }
 .upload-row .btn { flex: 1; }
-.random-row input { width: 110px; }
-.random-row .btn { flex: 1; }
 
 .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 16px; }
 .seg button { padding: 10px 4px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; font-weight: 600; font-size: 14px; }

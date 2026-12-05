@@ -3,9 +3,7 @@
 Jogo de ritmo no navegador, no estilo Guitar Hero, com **multiplayer online para 2 a 8 pessoas**.
 As notas descem pela pista e você aperta a tecla da cor certa no tempo da música. Se errar, a sua guitarra some da mixagem e a plateia vaia.
 
-As músicas da casa são originais e **sintetizadas ao vivo no navegador** (Web Audio). Cada uma nasce de uma *seed*, então todo mundo na sala ouve e vê exatamente a mesma coisa sem baixar nada.
-
-O admin também pode **enviar músicas de verdade**: um MP3 ou as faixas separadas por instrumento (do Moises, por exemplo). O jogo escuta cada faixa, descobre o andamento e as notas e monta uma pista para cada instrumento. Na sala, cada jogador escolhe a pista **Geral** (a música inteira) ou um instrumento: guitarra, baixo, teclado ou bateria (veja [Músicas enviadas](#músicas-enviadas-admin)).
+O jogo não vem com músicas próprias: todas são **enviadas pelo admin**, e enquanto ele não enviar a primeira a lista fica vazia. Dá para enviar um MP3 ou as faixas separadas por instrumento (do Moises, por exemplo). O jogo escuta cada faixa, descobre o andamento e as notas e monta uma pista para cada instrumento. Na sala, cada jogador escolhe a pista **Geral** (a música inteira) ou um instrumento: guitarra, baixo, teclado ou bateria (veja [Músicas enviadas](#músicas-enviadas-admin)).
 
 ## Rodando
 
@@ -63,18 +61,6 @@ O líder da sala pode ligar o **Modo Batalha**. Nele, ativar o Poder Vilão tamb
 
 Quem deixa a plateia zerar é **eliminado** e fica assistindo. No ranking, quem sobreviveu vem primeiro.
 
-## Músicas
-
-| Música | Banda (fictícia) | Estilo | BPM |
-| --- | --- | --- | --- |
-| Estrada de Neon | Turbo 1987 | Synthwave | 100 |
-| Riff do Vilão | Os Malfeitores | Rock | 126 |
-| Baião Elétrico | Trio Sertão Fuzz | Baião | 118 |
-| Fúria no Asfalto | Cruz Credo | Punk | 172 |
-| Sinfonia do Caos | Legião Sombria | Metal | 148 |
-
-O botão **🎲 Gerar música aleatória** cria uma música nova a partir de qualquer número (seed). Com a mesma seed, a música sai igual em qualquer computador.
-
 ## Músicas enviadas (admin)
 
 ### Senha de admin
@@ -123,7 +109,7 @@ Tudo roda no navegador do admin, em JavaScript puro e sem bibliotecas (`public/j
 1. **Batidas:** a soma das faixas dá a curva de ataques (fluxo espectral). A autocorrelação dessa curva dá o BPM, e um rastreador por programação dinâmica (o mesmo método do librosa) acha cada batida. Todas as faixas usam essa mesma grade.
 2. **Guitarra, baixo e teclado:** cada faixa acha os próprios ataques. Para cada um, soma os harmônicos de cada nota possível (na faixa de alturas daquele instrumento) e escolhe a mais forte; subiu o tom, a nota anda para a direita. A nota vira nota longa enquanto essa altura continua soando. Vibrato e eco no meio de uma nota longa não viram notas novas.
 3. **Bateria:** graves, médios e agudos acham os próprios ataques (assim o chimbal baixinho não some atrás do bumbo), e o "desenho" do som logo depois de cada um diz qual peça tocou.
-4. **Grade:** os ataques são encaixados nas semicolcheias e passam pelo mesmo `chart.js` das músicas da casa, que monta as quatro dificuldades.
+4. **Grade:** os ataques são encaixados nas semicolcheias e passam pelo `chart.js`, que monta as quatro dificuldades.
 5. **Geral:** junta as notas já prontas dos instrumentos, de 2 em 2 compassos, escolhendo pelo volume de cada faixa como explicado acima. Contar notas não serve para escolher: um arpejo de teclado tem bem mais notas que a melodia da guitarra.
 
 Nos testes com faixas separadas, o BPM e as batidas saíram exatos e 96 a 100% das notas da guitarra e do baixo foram achadas, com a altura certa em 93 a 100% delas. Na música inteira (MP3 único), a altura acerta bem menos (30 a 65%), porque a bateria e os outros instrumentos atrapalham. Por isso vale a pena enviar as faixas separadas.
@@ -153,7 +139,7 @@ public/
   css/style.css
   js/main.js         fluxo das telas e da sala online
   js/net.js          WebSocket + sincronização de relógio
-  js/music.js        compositor: gera bateria, baixo, base e a melodia da guitarra a partir da seed
+  js/music.js        acesso à música escolhida (todas vêm de library.js) e formatação de tempo
   js/analyze-core.js análise de MP3: ataques, BPM, batidas, altura e duração das notas (JS puro)
   js/analyze-worker.js  roda a análise num Web Worker, sem travar a tela
   js/library.js      músicas enviadas: admin, análise, envio ao servidor, download e decodificação
