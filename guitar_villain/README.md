@@ -118,7 +118,7 @@ Só o admin envia, renomeia e apaga músicas. A senha vem, nesta ordem, de:
 2. o arquivo `senha-admin.txt` na pasta do projeto, com a senha na primeira linha (fica fora do git);
 3. se não houver nenhum dos dois, uma senha sorteada que aparece no terminal quando o servidor liga e muda a cada vez.
 
-Abra `/admin` no endereço do jogo (ex.: `http://localhost:3000/admin`) e digite a senha. O link **Painel do admin** na tela inicial fica escondido dos jogadores e só aparece no navegador em que o admin já entrou. O navegador guarda o acesso (só um código derivado da senha, não a senha). Trocar a senha desconecta o admin. Depois de 8 senhas erradas, o servidor espera 10 minutos.
+Abra `/admin` no endereço do jogo (ex.: `http://localhost:3000/admin`) e digite a senha. O navegador guarda o acesso (só um código derivado da senha, não a senha). Trocar a senha desconecta o admin. Depois de 8 senhas erradas, o servidor espera 10 minutos.
 
 No painel do admin, a aba **Músicas** envia, renomeia, apaga e toca uma prévia das músicas, e mostra em que etapa da carreira cada uma está. A aba **Modo Carreira** monta a carreira (veja [Montando a carreira](#montando-a-carreira-admin)).
 
