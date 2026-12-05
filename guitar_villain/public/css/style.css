@@ -212,8 +212,12 @@ input[type='range'] { accent-color: var(--accent); width: 100%; }
 /* ---------- jogo ---------- */
 .touch-power {
   position: absolute; right: 18px; bottom: 18px; width: 64px; height: 64px; border-radius: 50%;
-  border: 2px solid #c084fc; background: rgba(88, 28, 135, 0.6); font-size: 28px; display: none;
+  border: 1px solid rgba(240, 171, 252, 0.65);
+  background: radial-gradient(circle at 35% 28%, rgba(240, 171, 252, 0.6), rgba(126, 34, 206, 0.75) 55%, rgba(34, 8, 58, 0.9));
+  box-shadow: 0 0 22px rgba(168, 85, 247, 0.55), inset 0 2px 5px rgba(255, 255, 255, 0.3), inset 0 -6px 12px rgba(0, 0, 0, 0.45);
+  font-size: 28px; display: none; transition: transform 0.08s ease, box-shadow 0.08s ease;
 }
+.touch-power:active { transform: scale(0.93); box-shadow: 0 0 34px rgba(232, 121, 249, 0.85), inset 0 3px 10px rgba(0, 0, 0, 0.5); }
 @media (pointer: coarse) { .touch-power { display: block; } }
 .overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(4, 2, 8, 0.7); backdrop-filter: blur(4px); z-index: 5; }
 .pause-panel { display: flex; flex-direction: column; gap: 10px; width: min(320px, 90vw); text-align: center; }

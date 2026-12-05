@@ -1,6 +1,84 @@
 // Guitar Villain — partida: entrada, julgamento das notas, pontuação, Poder Vilão, ataques e desenho da tela.
-import { LANE_COLORS, makeView, drawHighway, laneX, project, rgba } from './highway.js';
+import { LANE_COLORS, makeView, drawHighway, laneX, project, rgba, shade, glowSprite, beatPulse } from './highway.js';
 import { DIFFS, PART_LABEL, partsOf } from './chart.js';
+
+// ------------------------------------------------------------ peças de interface desenhadas no canvas
+const FONT = '"Chakra Petch", system-ui, sans-serif';
+const DISPLAY = '"Metal Mania", "Chakra Petch", sans-serif';
+const font = (w, s) => `${w} ${s}px ${FONT}`;
+
+/** Retângulo de cantos arredondados (caminho). */
+function rr(c, x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+/** Cartão de vidro: fundo escuro translúcido, tingido se pedir, com a borda acesa em cima. */
+function glass(c, x, y, w, h, r = 12, tint = null, strength = 1) {
+  rr(c, x, y, w, h, r);
+  const g = c.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, 'rgba(38,24,58,0.66)');
+  g.addColorStop(1, 'rgba(10,6,18,0.8)');
+  c.fillStyle = g;
+  c.fill();
+  if (tint) {
+    const tg = c.createLinearGradient(x, 0, x + w, 0);
+    tg.addColorStop(0, rgba(tint, 0.34 * strength));
+    tg.addColorStop(1, rgba(tint, 0.08 * strength));
+    c.fillStyle = tg;
+    c.fill();
+  }
+  const b = c.createLinearGradient(0, y, 0, y + h);
+  b.addColorStop(0, tint ? rgba(tint, 0.5 * strength) : 'rgba(255,255,255,0.22)');
+  b.addColorStop(1, 'rgba(255,255,255,0.04)');
+  c.strokeStyle = b;
+  c.lineWidth = 1;
+  c.stroke();
+}
+
+/** Texto em relevo: camadas mais escuras por baixo, face em degradê e brilho da cor. color: #rrggbb. */
+function text3D(c, txt, x, y, size, color, { depth = 4, glow = 0, family = FONT, weight = 700 } = {}) {
+  c.font = family === FONT ? font(weight, size) : `${size}px ${family}`;
+  c.lineJoin = 'round';
+  c.lineWidth = Math.max(2, size * 0.1);
+  c.strokeStyle = 'rgba(0,0,0,0.65)';
+  c.strokeText(txt, x, y + depth);
+  for (let i = depth; i >= 1; i--) {
+    c.fillStyle = shade(color, -0.45 - (i / depth) * 0.35);
+    c.fillText(txt, x, y + i);
+  }
+  const g = c.createLinearGradient(0, y - size * 0.8, 0, y + size * 0.1);
+  g.addColorStop(0, shade(color, 0.75));
+  g.addColorStop(0.55, color);
+  g.addColorStop(1, shade(color, -0.2));
+  if (glow) {
+    c.shadowColor = color;
+    c.shadowBlur = glow;
+  }
+  c.fillStyle = g;
+  c.fillText(txt, x, y);
+  c.shadowBlur = 0;
+  c.shadowColor = 'transparent';
+}
+
+/** Recorta um texto para caber na largura, com reticências. */
+function fit(c, txt, maxW) {
+  if (c.measureText(txt).width <= maxW) return txt;
+  let s = txt;
+  while (s.length > 1 && c.measureText(`${s}…`).width > maxW) s = s.slice(0, -1);
+  return `${s}…`;
+}
+
+const mmss = (s) => {
+  s = Math.max(0, Math.floor(s));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
 
 const WIN = { perfect: 0.045, great: 0.09, good: 0.135 };
 const POINTS = { perfect: 100, great: 75, good: 50 };
@@ -145,9 +223,11 @@ export class Game {
     const L = this.L;
     const laneW = this.narrow ? Math.min((W * 0.92) / L, 110) : Math.min(W * 0.085, H * 0.115, 118);
     const width = laneW * L;
-    const strikeY = H * (this.narrow ? 0.84 : 0.86);
-    const topY = H * (this.narrow ? 0.2 : 0.07);
-    this.view = makeView(W / 2, topY, strikeY, width, L);
+    // perspectiva um pouco mais funda que a antiga e linha de acerto mais alta: sobra lugar para a espessura da pista
+    const strikeY = H * (this.narrow ? 0.82 : 0.8);
+    const topY = H * (this.narrow ? 0.2 : 0.08);
+    this.view = makeView(W / 2, topY, strikeY, width, L, this.narrow ? 2.4 : 2.6);
+    this.view.dpr = dpr;
 
     this.minis = [];
     const sideW = W / 2 - width * 0.6 - 20;
@@ -171,8 +251,159 @@ export class Game {
         list.forEach((op, slot) => {
           const mw = Math.min(slotW * 0.82, 200) * (DIFFS[op.difficulty].lanes / 5);
           const cx = W / 2 + side * (width * 0.6 + 20 + (slot + 0.5) * slotW);
-          this.minis.push({ op, view: makeView(cx, H * 0.3, H * 0.64, mw, op.chart.lanes, 2.0) });
+          const short = H < 760;
+          const view = makeView(cx, H * (short ? 0.25 : 0.27), H * (short ? 0.55 : 0.58), mw, op.chart.lanes, 2.0);
+          view.dpr = dpr;
+          this.minis.push({ op, side, slotW, view });
         });
+      }
+    }
+    this.buildStage();
+  }
+
+  /** Partes do palco que não mudam: parede, chão, caixas de som, treliça, vinhetas e a plateia. */
+  buildStage() {
+    const { W, H, narrow } = this;
+    const hy = narrow ? H * 0.24 : H * 0.47;
+    this.stageHY = hy;
+    const mk = (s) => {
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(W * s));
+      cv.height = Math.max(1, Math.round(H * s));
+      const g = cv.getContext('2d');
+      g.scale(s, s);
+      return [cv, g];
+    };
+    // fundo em 1x: só degradês e silhuetas, não precisa de mais resolução
+    const [cv, g] = mk(Math.min(1, this.dpr));
+    let gr = g.createLinearGradient(0, 0, 0, hy);
+    gr.addColorStop(0, '#030107');
+    gr.addColorStop(0.7, '#0e0619');
+    gr.addColorStop(1, '#1b0b30');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, W, hy);
+    gr = g.createLinearGradient(0, hy, 0, H);
+    gr.addColorStop(0, '#140822');
+    gr.addColorStop(0.4, '#09040f');
+    gr.addColorStop(1, '#030106');
+    g.fillStyle = gr;
+    g.fillRect(0, hy, W, H - hy);
+
+    // telão de LED atrás da banda
+    const sw = Math.min(W * 0.5, 760);
+    const sh = (hy - H * 0.1) * 0.62;
+    const sx = W / 2 - sw / 2;
+    const sy = hy - sh - H * 0.03;
+    if (sh > 30) {
+      gr = g.createLinearGradient(0, sy, 0, sy + sh);
+      gr.addColorStop(0, 'rgba(60,18,90,0.35)');
+      gr.addColorStop(1, 'rgba(120,20,80,0.22)');
+      g.fillStyle = gr;
+      g.fillRect(sx, sy, sw, sh);
+      g.fillStyle = 'rgba(0,0,0,0.35)';
+      for (let yy = sy; yy < sy + sh; yy += 4) g.fillRect(sx, yy, sw, 1.5);
+      g.strokeStyle = 'rgba(255,255,255,0.08)';
+      g.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
+      this.screenRect = { x: sx, y: sy, w: sw, h: sh };
+    } else this.screenRect = null;
+
+    // caixas de som empilhadas nas laterais do palco
+    if (!narrow) {
+      const cw = Math.min(W * 0.085, 130);
+      const ch = cw * 0.78;
+      for (const side of [-1, 1]) {
+        for (let col = 0; col < 2; col++) {
+          const x = side < 0 ? W * 0.04 + col * (cw + 4) : W * 0.96 - (col + 1) * (cw + 4);
+          for (let row = 0; row < 3; row++) {
+            const y = hy + H * 0.02 - (row + 1) * (ch + 3);
+            g.fillStyle = '#08050d';
+            g.fillRect(x, y, cw, ch);
+            g.strokeStyle = 'rgba(255,255,255,0.07)';
+            g.lineWidth = 1;
+            g.strokeRect(x + 0.5, y + 0.5, cw - 1, ch - 1);
+            for (const [fx, fy, fr] of [[0.3, 0.32, 0.17], [0.7, 0.32, 0.17], [0.3, 0.72, 0.17], [0.7, 0.72, 0.17]]) {
+              g.fillStyle = '#030205';
+              g.beginPath();
+              g.arc(x + cw * fx, y + ch * fy, cw * fr, 0, Math.PI * 2);
+              g.fill();
+              g.strokeStyle = 'rgba(255,120,190,0.12)';
+              g.stroke();
+            }
+            g.fillStyle = 'rgba(255,90,170,0.22)';
+            g.fillRect(x, y, cw, 1);
+          }
+        }
+      }
+    }
+
+    // treliça de luzes no alto
+    const ty = H * 0.035;
+    g.strokeStyle = 'rgba(200,190,230,0.14)';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(0, ty - 5);
+    g.lineTo(W, ty - 5);
+    g.moveTo(0, ty + 5);
+    g.lineTo(W, ty + 5);
+    for (let x = 0; x < W; x += 20) {
+      g.moveTo(x, ty - 5);
+      g.lineTo(x + 10, ty + 5);
+      g.lineTo(x + 20, ty - 5);
+    }
+    g.stroke();
+
+    // brilho do horizonte
+    g.globalCompositeOperation = 'lighter';
+    g.save();
+    g.translate(W / 2, hy);
+    g.scale(1, 0.3);
+    gr = g.createRadialGradient(0, 0, 0, 0, 0, W * 0.6);
+    gr.addColorStop(0, 'rgba(255,46,99,0.42)');
+    gr.addColorStop(0.35, 'rgba(168,85,247,0.16)');
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr;
+    g.fillRect(-W, -W * 0.7, W * 2, W * 1.4);
+    g.restore();
+    g.fillStyle = 'rgba(255,130,200,0.5)';
+    g.fillRect(0, hy - 0.5, W, 1);
+    g.globalCompositeOperation = 'source-over';
+    this.stage = cv;
+
+    // vinhetas (escura sempre; vermelha quando a plateia está quase te vaiando)
+    const [vc, vg] = mk(0.5);
+    gr = vg.createRadialGradient(W / 2, H * 0.5, Math.min(W, H) * 0.3, W / 2, H * 0.5, Math.hypot(W, H) * 0.6);
+    gr.addColorStop(0, 'rgba(0,0,0,0)');
+    gr.addColorStop(1, 'rgba(0,0,0,0.7)');
+    vg.fillStyle = gr;
+    vg.fillRect(0, 0, W, H);
+    this.vignette = vc;
+    const [rc, rg] = mk(0.5);
+    gr = rg.createRadialGradient(W / 2, H * 0.5, Math.min(W, H) * 0.35, W / 2, H * 0.5, Math.hypot(W, H) * 0.58);
+    gr.addColorStop(0, 'rgba(255,0,40,0)');
+    gr.addColorStop(1, 'rgba(255,20,60,0.85)');
+    rg.fillStyle = gr;
+    rg.fillRect(0, 0, W, H);
+    this.redVignette = rc;
+
+    // plateia: silhuetas na frente do palco (só em telas largas)
+    this.crowd = [];
+    if (!narrow) {
+      let seed = 11;
+      const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      for (const row of [0, 1]) {
+        const base = row ? H + 10 : H - H * 0.025;
+        const r0 = (row ? 15 : 10) * Math.min(1.2, H / 900);
+        for (let x = -20; x < W + 20; x += r0 * (2.4 + rnd() * 0.9)) {
+          this.crowd.push({ x, base, r: r0 * (0.85 + rnd() * 0.3), row, ph: rnd(), arms: rnd() < 0.45 ? (rnd() < 0.5 ? 1 : 2) : 0, thr: rnd(), side: rnd() < 0.5 ? -1 : 1 });
+        }
+      }
+    }
+
+    // poeira no ar, em várias profundidades
+    if (!this.dust) {
+      this.dust = [];
+      for (let k = 0; k < (narrow ? 24 : 44); k++) {
+        this.dust.push({ x: Math.random(), y: Math.random(), z: 0.25 + Math.random() * 0.75, ph: Math.random() * 6.28 });
       }
     }
   }
@@ -356,6 +587,7 @@ export class Game {
   activatePower() {
     if (!this.canPlay() || this.powerActive || this.power < 0.5) return;
     this.powerActive = true;
+    this.powerFlashAt = performance.now();
     this.audio.powerOn();
     this.popup('PODER VILÃO!', '#e879f9', 1.6, true);
     if (this.mode === 'online' && this.battle) this.net?.send('attack');
@@ -528,17 +760,20 @@ export class Game {
     const y = this.view.strikeY;
     for (let k = 0; k < n; k++) {
       const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.2;
-      const sp = 180 + Math.random() * 420;
+      const sp = 220 + Math.random() * 480;
       this.particles.push({
-        x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0, max: 0.35 + Math.random() * 0.35,
-        color: Math.random() < 0.4 ? '#ffffff' : LANE_COLORS[lane], size: 2 + Math.random() * 3.5,
+        x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0, max: 0.3 + Math.random() * 0.4,
+        color: Math.random() < 0.35 ? '#ffffff' : LANE_COLORS[lane], size: 1.5 + Math.random() * 2.5, glow: Math.random() < 0.3,
       });
     }
   }
 
   spark(lane) {
     const x = laneX(this.view, lane, 1, !!this.effects.espelho);
-    this.particles.push({ x: x + (Math.random() - 0.5) * 16, y: this.view.strikeY, vx: (Math.random() - 0.5) * 120, vy: -150 - Math.random() * 250, life: 0, max: 0.3, color: LANE_COLORS[lane], size: 2 + Math.random() * 2 });
+    this.particles.push({
+      x: x + (Math.random() - 0.5) * 16, y: this.view.strikeY, vx: (Math.random() - 0.5) * 120, vy: -180 - Math.random() * 260,
+      life: 0, max: 0.32, color: LANE_COLORS[lane], size: 1.5 + Math.random() * 2, glow: Math.random() < 0.4,
+    });
   }
 
   popup(text, color, scale = 1, big = false) {
@@ -562,8 +797,9 @@ export class Game {
     const c = this.c;
     const { W, H } = this;
     const now = performance.now();
+    const v = this.view;
     c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.drawBackground(c, t, now);
+    this.drawBackground(c, t, now, dt);
 
     let look = 1.7 / this.settings.speed;
     if (this.effects.turbo) look *= 0.55;
@@ -581,21 +817,28 @@ export class Game {
     }
 
     // sua pista
+    const pk = this.powerFlashAt ? Math.max(0, 1 - (now - this.powerFlashAt) / 500) : 0;
     c.save();
+    if (pk > 0) {
+      // Poder Vilão: a câmera dá um tranco para a frente
+      const z = 1 + 0.04 * Math.sin(pk * Math.PI);
+      c.translate(W / 2, v.strikeY);
+      c.scale(z, z);
+      c.translate(-W / 2, -v.strikeY);
+    }
     if (this.effects.tremor) {
       c.translate(Math.sin(now * 0.05) * 9, Math.cos(now * 0.037) * 6);
       c.translate(W / 2, H / 2);
       c.rotate(Math.sin(now * 0.004) * 0.03);
       c.translate(-W / 2, -H / 2);
     }
-    drawHighway(c, this.view, {
+    drawHighway(c, v, {
       t, look, chart: this.chart, states: this.states, beatDur: this.song.beatDur, beats: this.song.beats, pressed: this.pressed,
       flash: this.flash, holding: this.holding, mirror: !!this.effects.espelho, fog: !!this.effects.nevoa,
       powerActive: this.powerActive, now, broken: this.broken,
     });
     this.drawParticles(c, dt);
     if (this.eliminated) {
-      const v = this.view;
       const pb = project(v, -0.05);
       const pt = project(v, 1);
       c.fillStyle = 'rgba(110,0,24,0.5)';
@@ -608,6 +851,22 @@ export class Game {
       c.fill();
     }
     c.restore();
+
+    // clarão roxo do Poder Vilão
+    if (pk > 0) {
+      c.globalCompositeOperation = 'lighter';
+      c.globalAlpha = pk * 0.7;
+      const R = Math.max(W, H) * (0.35 + (1 - pk) * 0.5);
+      c.drawImage(glowSprite('#c026d3'), W / 2 - R, v.strikeY - R * 0.7, R * 2, R * 1.4);
+      c.globalAlpha = 1;
+      c.globalCompositeOperation = 'source-over';
+    }
+    // plateia impaciente: as bordas da tela pulsam em vermelho
+    if (this.rock < 0.3 && this.canPlay() && t > 0) {
+      c.globalAlpha = ((0.3 - this.rock) / 0.3) * (0.4 + 0.25 * Math.sin(now * 0.008));
+      c.drawImage(this.redVignette, 0, 0, W, H);
+      c.globalAlpha = 1;
+    }
 
     this.drawHud(c, t, now);
     this.drawPopups(c, now);
@@ -627,56 +886,197 @@ export class Game {
     return Math.max(0, Math.min(1, (t - beats[k]) / span));
   }
 
-  drawBackground(c, t, now) {
+  /** Posição contínua em batidas (3,25 = um quarto depois da 4ª batida). */
+  beatPos(t) {
+    const beats = this.song.beats;
+    if (!beats?.length || t <= 0) return t / this.song.beatDur;
+    const ph = this.beatPhase(t);
+    return (this._beatK || 0) + ph;
+  }
+
+  drawBackground(c, t, now, dt) {
     const { W, H } = this;
-    const g = c.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#06030b');
-    g.addColorStop(1, this.powerActive ? '#26093f' : '#140a1d');
-    c.fillStyle = g;
-    c.fillRect(0, 0, W, H);
-    const phase = t > 0 ? this.beatPhase(t) : 1;
-    const pulse = Math.exp(-phase * 4);
-    const cols = ['#ff2e63', '#a855f7', '#ff2e63', '#7c3aed', '#f43f5e', '#a855f7'];
+    const hy = this.stageHY;
+    const pa = this.powerActive;
+    const pulse = beatPulse(t, this.song.beatDur, this.song.beats);
+    const bp = this.beatPos(t);
+    c.drawImage(this.stage, 0, 0, W, H);
     c.globalCompositeOperation = 'lighter';
+
+    // telão acende na batida
+    const S = this.screenRect;
+    if (S) {
+      const sg = c.createLinearGradient(S.x, 0, S.x + S.w, 0);
+      const a = 0.04 + 0.1 * pulse;
+      sg.addColorStop(0, rgba(pa ? '#a855f7' : '#ff2e63', a));
+      sg.addColorStop(0.5, rgba(pa ? '#e879f9' : '#a855f7', a * 0.6));
+      sg.addColorStop(1, rgba(pa ? '#a855f7' : '#ff2e63', a));
+      c.fillStyle = sg;
+      c.fillRect(S.x, S.y, S.w, S.h);
+    }
+
+    // chão quadriculado em perspectiva: as linhas vêm na sua direção, uma casa por batida
+    const gc = pa ? '#c084fc' : '#ff2e63';
+    const depth = H - hy;
+    c.save();
+    c.beginPath();
+    c.rect(0, hy, W, depth);
+    c.clip();
+    const lg = c.createLinearGradient(0, hy, 0, H);
+    lg.addColorStop(0, rgba(gc, 0));
+    lg.addColorStop(1, rgba(gc, 0.2 + 0.14 * pulse));
+    c.strokeStyle = lg;
+    c.lineWidth = 1.2;
+    c.beginPath();
+    const sp = W / 9;
+    for (let i = -14; i <= 14; i++) {
+      c.moveTo(W / 2, hy);
+      c.lineTo(W / 2 + i * sp * 1.5, H);
+    }
+    c.stroke();
+    const frac = bp - Math.floor(bp);
+    for (let k = 0; k < 26; k++) {
+      const z = 1 + (k + 1 - frac) * 0.5;
+      const y = hy + depth / z;
+      const a = Math.min(1, ((y - hy) / depth) * 2.2) * (0.16 + 0.14 * pulse);
+      if (a < 0.01) continue;
+      c.fillStyle = rgba(gc, a);
+      c.fillRect(0, y - 0.6, W, Math.max(1, 2.4 / z));
+    }
+    c.restore();
+
+    // holofotes: fachos que balançam, mais fortes na batida, com a poça de luz no chão
+    const cols = pa ? ['#e879f9', '#a855f7', '#f0abfc', '#c026d3', '#e879f9', '#a855f7'] : ['#ff2e63', '#a855f7', '#ff2e63', '#7c3aed', '#f43f5e', '#a855f7'];
+    const ty = H * 0.035;
+    const yf = hy + depth * 0.55;
     for (let k = 0; k < 6; k++) {
       const x0 = (W * (k + 0.5)) / 6;
-      const ang = Math.sin(now * 0.00035 + k * 1.9) * 0.45;
+      const ang = Math.sin(now * 0.00035 + k * 1.9) * 0.42;
       const len = H * 1.15;
-      const spread = W * 0.07;
       const x1 = x0 + Math.sin(ang) * len;
-      const y1 = Math.cos(ang) * len;
-      const grad = c.createLinearGradient(x0, 0, x1, y1);
-      grad.addColorStop(0, rgba(cols[k], 0.1 + 0.12 * pulse));
+      const y1 = ty + Math.cos(ang) * len;
+      const spread = W * 0.06;
+      const a = 0.06 + 0.1 * pulse + (pa ? 0.05 : 0);
+      const grad = c.createLinearGradient(x0, ty, x1, y1);
+      grad.addColorStop(0, rgba(cols[k], a));
       grad.addColorStop(1, rgba(cols[k], 0));
       c.fillStyle = grad;
       c.beginPath();
-      c.moveTo(x0 - 6, -10);
+      c.moveTo(x0 - 5, ty);
       c.lineTo(x1 - spread, y1);
       c.lineTo(x1 + spread, y1);
-      c.lineTo(x0 + 6, -10);
+      c.lineTo(x0 + 5, ty);
       c.closePath();
       c.fill();
+      c.beginPath();
+      c.moveTo(x0 - 2, ty);
+      c.lineTo(x1 - spread * 0.3, y1);
+      c.lineTo(x1 + spread * 0.3, y1);
+      c.lineTo(x0 + 2, ty);
+      c.closePath();
+      c.fill();
+      const u = (yf - ty) / (y1 - ty);
+      if (u > 0 && u < 1.2) {
+        const xf = x0 + (x1 - x0) * u;
+        const pw = spread * 2.4 * u;
+        c.globalAlpha = 0.3 + 0.35 * pulse;
+        c.drawImage(glowSprite(cols[k]), xf - pw, yf - pw * 0.2, pw * 2, pw * 0.4);
+      }
+      c.globalAlpha = 0.9;
+      c.drawImage(glowSprite(cols[k]), x0 - 18, ty - 11, 36, 22);
+      c.drawImage(glowSprite('#ffffff'), x0 - 5, ty - 3, 10, 6);
+      c.globalAlpha = 1;
+    }
+
+    // poeira no ar: partículas perto (grandes, rápidas) e longe (pequenas, lentas)
+    const d = dt || 0.016;
+    const dc = pa ? '#f0abfc' : '#ffc2dd';
+    for (const p of this.dust) {
+      p.y -= d * 0.014 * p.z;
+      p.x += Math.sin(now * 0.0003 + p.ph) * d * 0.004 * p.z;
+      if (p.y < -0.05) {
+        p.y = 1.05;
+        p.x = Math.random();
+      }
+      const s = (1.2 + p.z * 3.2) * (this.narrow ? 0.8 : 1);
+      c.globalAlpha = (0.1 + p.z * 0.32) * (0.6 + 0.4 * Math.sin(now * 0.002 + p.ph));
+      c.drawImage(glowSprite(dc), p.x * W - s * 2, p.y * H - s * 2, s * 4, s * 4);
+    }
+    c.globalAlpha = 1;
+    if (pa) {
+      c.fillStyle = 'rgba(90,20,150,0.12)';
+      c.fillRect(0, 0, W, H);
     }
     c.globalCompositeOperation = 'source-over';
-    const vg = c.createRadialGradient(W / 2, H * 0.55, H * 0.2, W / 2, H * 0.55, H * 0.95);
-    vg.addColorStop(0, 'rgba(0,0,0,0)');
-    vg.addColorStop(1, 'rgba(0,0,0,0.6)');
-    c.fillStyle = vg;
-    c.fillRect(0, 0, W, H);
+
+    this.drawCrowd(c, t, bp);
+    c.drawImage(this.vignette, 0, 0, W, H);
+  }
+
+  /** Plateia na frente do palco: pula na batida, e levanta os braços quando o medidor está alto. */
+  drawCrowd(c, t, bp) {
+    if (!this.crowd?.length) return;
+    const stopped = this.failed || this.eliminated || t < 0;
+    const e = stopped ? 0 : Math.max(0, Math.min(1, (this.rock - 0.25) / 0.6));
+    const rim = this.powerActive ? '#e879f9' : '#ff5c8a';
+    c.lineCap = 'round';
+    for (const m of this.crowd) {
+      const r = m.r;
+      const jump = Math.max(0, Math.sin((bp + m.ph) * Math.PI * 2));
+      const by = m.base - r * (0.12 + 0.9 * e) * jump * jump;
+      const body = m.row ? '#030106' : '#0d0717';
+      c.fillStyle = body;
+      c.strokeStyle = body;
+      if (m.arms && e > m.thr * 0.9) {
+        c.lineWidth = r * 0.5;
+        const sway = Math.sin((bp + m.ph) * Math.PI) * r * 0.3;
+        for (let a = 0; a < m.arms; a++) {
+          const sd = m.arms === 2 ? (a ? 1 : -1) : m.side;
+          c.beginPath();
+          c.moveTo(m.x + sd * r * 0.9, by - r * 0.6);
+          c.lineTo(m.x + sd * r * 1.5 + sway, by - r * 3.7);
+          c.stroke();
+        }
+      }
+      c.beginPath();
+      c.ellipse(m.x, by + r * 0.6, r * 1.6, r * 1.4, 0, Math.PI, 0);
+      c.lineTo(m.x + r * 1.6, by + r * 3);
+      c.lineTo(m.x - r * 1.6, by + r * 3);
+      c.closePath();
+      c.fill();
+      c.beginPath();
+      c.arc(m.x, by - r * 1.35, r, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = rgba(rim, m.row ? 0.55 : 0.32);
+      c.lineWidth = 1.8;
+      c.beginPath();
+      c.arc(m.x, by - r * 1.35, r, Math.PI * 1.15, Math.PI * 1.85);
+      c.stroke();
+    }
   }
 
   drawParticles(c, dt) {
+    const d = dt || 0.016;
     c.globalCompositeOperation = 'lighter';
+    c.lineCap = 'round';
     for (const p of this.particles) {
-      p.life += dt || 0.016;
-      p.x += p.vx * (dt || 0.016);
-      p.y += p.vy * (dt || 0.016);
-      p.vy += 900 * (dt || 0.016);
+      p.life += d;
+      p.x += p.vx * d;
+      p.y += p.vy * d;
+      p.vy += 900 * d;
       const k = 1 - p.life / p.max;
       if (k <= 0) continue;
-      c.fillStyle = p.color;
       c.globalAlpha = k;
-      c.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      c.strokeStyle = p.color;
+      c.lineWidth = p.size * (0.5 + 0.5 * k);
+      c.beginPath();
+      c.moveTo(p.x - p.vx * 0.022, p.y - p.vy * 0.022);
+      c.lineTo(p.x, p.y);
+      c.stroke();
+      if (p.glow) {
+        const s = p.size * 5;
+        c.drawImage(glowSprite(p.color), p.x - s, p.y - s, s * 2, s * 2);
+      }
     }
     c.globalAlpha = 1;
     c.globalCompositeOperation = 'source-over';
@@ -684,170 +1084,334 @@ export class Game {
     if (this.particles.length > 400) this.particles.splice(0, this.particles.length - 400);
   }
 
+  /** Onde termina, embaixo, o cartão de mini-pista mais baixo que cruza a faixa [x0, x1] (0 se nenhum). */
+  belowMinis(x0, x1) {
+    let y = 0;
+    for (const m of this.minis) {
+      const L = this.miniLabelRect(m);
+      if (L.x < x1 && L.x + L.w > x0) y = Math.max(y, L.y + L.h + 12);
+    }
+    return y;
+  }
+
+  miniLabelRect(m) {
+    const v = m.view;
+    const w = Math.max(90, Math.min(m.slotW - 10, 168));
+    const h = this.bands ? 80 : 64;
+    return { x: v.cx - w / 2, y: project(v, -0.05).y + v.laneW * 0.12 + 8, w, h };
+  }
+
   drawMiniLabel(c, m) {
     const { op, view: v } = m;
-    const y = v.strikeY + 34;
+    const band = this.bands && BAND_COLORS[op.team];
+    const R = this.miniLabelRect(m);
+    c.globalAlpha = op.el ? 0.55 : 1;
+    glass(c, R.x, R.y, R.w, R.h, 10, band || null, 0.6);
     c.textAlign = 'center';
-    if (this.bands && BAND_COLORS[op.team]) {
-      // faixa da cor da banda em cima do nome
-      c.fillStyle = BAND_COLORS[op.team];
-      c.fillRect(v.cx - 28, y - 30, 56, 4);
-      c.font = '600 11px "Chakra Petch", system-ui, sans-serif';
-      c.fillStyle = op.mate ? '#e9d5ff' : '#a596b8';
-      c.fillText(op.mate ? 'SUA BANDA' : 'RIVAL', v.cx, y - 16);
+    let y = R.y + 16;
+    if (band) {
+      c.font = font(700, 10);
+      c.fillStyle = op.mate ? '#f5e8ff' : '#c9bcd9';
+      c.fillText(op.mate ? 'SUA BANDA' : 'RIVAL', v.cx, y);
+      y += 15;
     }
+    c.font = font(700, 13);
     c.fillStyle = op.color;
-    c.font = '700 15px "Chakra Petch", system-ui, sans-serif';
-    c.fillText(op.name, v.cx, y);
+    c.fillText(fit(c, op.name, R.w - 16), v.cx, y);
+    c.font = font(700, 18);
     c.fillStyle = '#f5f3ff';
-    c.font = '700 20px "Chakra Petch", system-ui, sans-serif';
-    c.fillText(op.score.toLocaleString('pt-BR'), v.cx, y + 22);
-    c.font = '600 12px "Chakra Petch", system-ui, sans-serif';
+    c.fillText(op.score.toLocaleString('pt-BR'), v.cx, y + 19);
+    c.font = font(600, 11);
     c.fillStyle = op.pa ? '#e879f9' : MULT_COLORS[Math.min(4, op.mult)] || '#e5e7eb';
     const inst = this.multiPart ? `${PART_LABEL[op.instrument] || ''} ` : '';
-    // mini-pista estreita (muita gente na sala): linha mais curta para não invadir a vizinha
-    c.fillText(v.width < 130 ? `x${op.mult} · ${inst || DIFFS[op.difficulty].label}` : `x${op.mult} · combo ${op.combo} · ${inst}${DIFFS[op.difficulty].label}`, v.cx, y + 40);
+    // cartão estreito (muita gente na sala): linha mais curta para não invadir o vizinho
+    const info = R.w < 130 ? `x${op.mult} · ${inst || DIFFS[op.difficulty].label}` : `x${op.mult} · combo ${op.combo} · ${inst}${DIFFS[op.difficulty].label}`;
+    c.fillText(fit(c, info, R.w - 12), v.cx, y + 33);
     // plateia
-    const bw = v.width * 0.9;
+    const bw = R.w - 24;
+    rr(c, v.cx - bw / 2, R.y + R.h - 10, bw, 4, 2);
     c.fillStyle = 'rgba(255,255,255,0.12)';
-    c.fillRect(v.cx - bw / 2, y + 48, bw, 5);
-    c.fillStyle = op.rock > 0.6 ? '#22c55e' : op.rock > 0.3 ? '#facc15' : '#ef4444';
-    c.fillRect(v.cx - bw / 2, y + 48, bw * op.rock, 5);
+    c.fill();
+    if (op.rock > 0) {
+      rr(c, v.cx - bw / 2, R.y + R.h - 10, Math.max(4, bw * op.rock), 4, 2);
+      c.fillStyle = op.rock > 0.6 ? '#22c55e' : op.rock > 0.3 ? '#facc15' : '#ef4444';
+      c.fill();
+    }
+    c.globalAlpha = 1;
     if (op.el) {
-      c.font = '700 18px "Metal Mania", "Chakra Petch", sans-serif';
-      c.fillStyle = '#f87171';
-      c.fillText('☠ ELIMINADO', v.cx, (v.topY + v.strikeY) / 2);
+      c.textAlign = 'center';
+      text3D(c, '☠ ELIMINADO', v.cx, (v.topY + v.strikeY) / 2, 18, '#f87171', { depth: 2, family: DISPLAY });
     }
   }
 
   drawHud(c, t, now) {
     const { W, H } = this;
     const v = this.view;
-    const font = (w, s) => `${w} ${s}px "Chakra Petch", system-ui, sans-serif`;
+    const n = this.narrow;
     const mult = this.multiplier();
     const multCol = this.powerActive ? '#f0abfc' : MULT_COLORS[Math.min(4, mult)];
+    if (mult > (this._lastMult || 1)) this.multBumpAt = now;
+    this._lastMult = mult;
 
-    // barra de progresso
-    c.fillStyle = 'rgba(255,255,255,0.08)';
-    c.fillRect(0, 0, W, 4);
-    c.fillStyle = '#ff2e63';
-    c.fillRect(0, 0, W * Math.max(0, Math.min(1, t / this.song.duration)), 4);
-
-    // título
+    // cartão da música: título, artista e progresso
+    const sub = `${this.song.artist}${this.song.artist ? ' · ' : ''}${this.multiPart ? `${PART_LABEL[this.part] || ''} · ` : ''}${DIFFS[this.chart.diff].label}`;
+    const tx = n ? 10 : 14;
+    const ty = n ? 10 : 14;
+    c.font = font(700, n ? 14 : 16);
+    const tw0 = c.measureText(this.song.title).width;
+    c.font = font(500, n ? 11 : 12.5);
+    const tw1 = c.measureText(sub).width;
+    const cw = Math.min(n ? W * 0.56 : Math.min(380, W * 0.3), Math.max(n ? 150 : 240, Math.max(tw0 + (n ? 24 : 96), tw1 + 24)));
+    const chh = n ? 50 : 60;
+    glass(c, tx, ty, cw, chh, n ? 10 : 12);
     c.textAlign = 'left';
     c.fillStyle = '#f5f3ff';
-    c.font = font(700, 16);
-    c.fillText(this.song.title, 16, 28);
+    c.font = font(700, n ? 14 : 16);
+    c.fillText(fit(c, this.song.title, cw - (n ? 24 : 96)), tx + 12, ty + (n ? 19 : 23));
     c.fillStyle = '#a596b8';
-    c.font = font(500, 13);
-    c.fillText(`${this.song.artist}${this.song.artist ? ' · ' : ''}${this.multiPart ? `${PART_LABEL[this.part] || ''} · ` : ''}${DIFFS[this.chart.diff].label}`, 16, 46);
+    c.font = font(500, n ? 11 : 12.5);
+    c.fillText(fit(c, sub, cw - 24), tx + 12, ty + (n ? 34 : 41));
+    if (!n) {
+      c.textAlign = 'right';
+      c.font = font(600, 12);
+      c.fillStyle = '#c4b5fd';
+      c.fillText(`${mmss(t)} / ${mmss(this.song.duration)}`, tx + cw - 12, ty + 23);
+    }
+    const prog = Math.max(0, Math.min(1, t / this.song.duration));
+    const px = tx + 12;
+    const pw = cw - 24;
+    const py = ty + chh - (n ? 9 : 11);
+    rr(c, px, py, pw, 3, 1.5);
+    c.fillStyle = 'rgba(255,255,255,0.1)';
+    c.fill();
+    if (prog > 0) {
+      const pg = c.createLinearGradient(px, 0, px + pw, 0);
+      pg.addColorStop(0, '#ff2e63');
+      pg.addColorStop(1, '#a855f7');
+      rr(c, px, py, Math.max(3, pw * prog), 3, 1.5);
+      c.fillStyle = pg;
+      c.fill();
+      c.globalCompositeOperation = 'lighter';
+      c.drawImage(glowSprite('#ff6b9a'), px + pw * prog - 9, py - 7, 18, 17);
+      c.globalCompositeOperation = 'source-over';
+    }
 
     // placar geral (online)
-    if (this.mode === 'online' && this.bands) this.drawBandBoard(c, font);
+    const sbTop = ty + chh + (n ? 54 : 12);
+    if (this.mode === 'online' && this.bands) this.drawBandBoard(c, tx, sbTop);
     else if (this.mode === 'online') {
       const rows = [{ name: this.me.name, color: this.me.color, score: Math.floor(this.score), el: this.eliminated, me: true }, ...this.opponents.map((o) => ({ name: o.name, color: o.color, score: o.score, el: o.el }))];
       rows.sort((a, b) => (a.el !== b.el ? (a.el ? 1 : -1) : b.score - a.score));
-      let y = 76;
-      rows.forEach((r, k) => {
-        c.fillStyle = r.me ? 'rgba(255,46,99,0.18)' : 'rgba(255,255,255,0.05)';
-        c.fillRect(12, y - 15, 210, 21);
+      rows.forEach((r, k) => (r.rank = k + 1));
+      const maxRows = n ? 4 : H < 760 ? 5 : 8;
+      if (rows.length > maxRows) {
+        const mine = rows.find((r) => r.me);
+        rows.splice(maxRows);
+        if (!rows.includes(mine)) rows[maxRows - 1] = mine;
+      }
+      const rw = n ? Math.min(200, W * 0.5) : 232;
+      const rh = n ? 21 : H < 760 ? 23 : 27;
+      let y = sbTop;
+      rows.forEach((r) => {
+        glass(c, tx, y, rw, rh - 4, 8, r.me ? '#ff2e63' : null, 0.9);
+        rr(c, tx + 6, y + 5, 3, rh - 14, 1.5);
         c.fillStyle = r.color;
-        c.fillRect(12, y - 15, 4, 21);
-        c.font = font(700, 13);
-        c.fillStyle = r.el ? '#6b6478' : '#f5f3ff';
-        c.fillText(`${k + 1}. ${r.el ? '☠ ' : ''}${r.name}`, 22, y);
-        c.textAlign = 'right';
-        c.fillText(r.score.toLocaleString('pt-BR'), 216, y);
+        c.fill();
+        c.font = font(700, n ? 11 : 13);
         c.textAlign = 'left';
-        y += 24;
+        c.fillStyle = r.el ? '#6b6478' : '#f5f3ff';
+        const by = y + (rh - 4) / 2 + (n ? 4 : 4.5);
+        c.fillText(fit(c, `${r.rank}. ${r.el ? '☠ ' : ''}${r.name}`, rw - 96), tx + 16, by);
+        c.textAlign = 'right';
+        c.fillText(r.score.toLocaleString('pt-BR'), tx + rw - 10, by);
+        y += rh;
       });
+      this._boardBottom = y;
     }
 
-    // feed (ataques/eliminações)
+    this._hudBottom = this.mode === 'online' ? this._boardBottom || sbTop : ty + chh + 44;
+
+    // feed (ataques/eliminações), em cápsulas no canto de cima à direita
     c.textAlign = 'right';
-    let fy = 30;
-    for (const f of this.feed) {
+    const meterW = n ? Math.min(cw, 160, W * 0.42) : cw;
+    let fy = n ? 66 : 16;
+    const feedMax = n ? W - 10 - (tx + meterW + 8) : W * 0.4;
+    const feed = n ? this.feed.filter((f) => now - f.born <= 5000).slice(-2) : this.feed;
+    for (const f of feed) {
       const age = now - f.born;
       if (age > 5000) continue;
-      c.globalAlpha = Math.min(1, (5000 - age) / 800);
-      c.font = font(600, 14);
+      c.globalAlpha = Math.min(1, (5000 - age) / 800) * Math.min(1, age / 150);
+      c.font = font(600, n ? 11 : 13);
+      const fh = n ? 22 : 26;
+      const w = Math.min(c.measureText(f.text).width + (n ? 20 : 24), feedMax);
+      const fx = n ? W - 10 : W - 14;
+      glass(c, fx - w, fy, w, fh, fh / 2, f.color, 0.45);
       c.fillStyle = f.color;
-      c.fillText(f.text, W - 16, fy);
-      fy += 22;
+      c.fillText(fit(c, f.text, w - (n ? 20 : 24)), fx - (n ? 10 : 12), fy + fh * 0.67);
+      fy += fh + 5;
     }
     c.globalAlpha = 1;
 
-    const left = v.cx - v.width / 2;
-    const right = v.cx + v.width / 2;
-    if (this.narrow) {
-      // HUD compacto no topo (celular)
+    const rail = v.laneW * 0.15;
+    const boardL = v.cx - (v.width / 2) * 1.05 - rail;
+    const boardR = v.cx + (v.width / 2) * 1.05 + rail;
+    if (n) {
+      // celular: pontos no canto de cima à direita, medidores embaixo do título
+      const sw = Math.min(170, W * 0.4);
+      const sx = W - 10 - sw;
+      glass(c, sx, 10, sw, 50, 10, this.powerActive ? '#a855f7' : null, 0.7);
       c.textAlign = 'right';
       c.fillStyle = '#fff';
-      c.font = font(700, 24);
-      c.fillText(Math.floor(this.score).toLocaleString('pt-BR'), W - 16, 32);
+      c.font = font(700, 22);
+      c.fillText(Math.floor(this.score).toLocaleString('pt-BR'), sx + sw - 12, 34);
+      c.font = font(700, 12);
       c.fillStyle = multCol;
-      c.font = font(700, 18);
-      c.fillText(`x${mult}  ·  ${this.combo}`, W - 16, 56);
-      this.drawMeters(c, 16, H * 0.12, W * 0.42, 8, true);
+      c.fillText(`x${mult}  ·  combo ${this.combo}`, sx + sw - 12, 51);
+      this.drawMeters(c, tx, ty + chh + 6, meterW, 38, true);
     } else {
-      // pontuação + multiplicador à esquerda da pista
-      c.textAlign = 'right';
-      c.fillStyle = '#fff';
-      c.font = font(700, 38);
-      c.shadowColor = 'rgba(255,46,99,0.6)';
-      c.shadowBlur = 12;
-      c.fillText(Math.floor(this.score).toLocaleString('pt-BR'), left - 28, v.strikeY - 96);
-      c.shadowBlur = 0;
-      c.font = font(600, 14);
-      c.fillStyle = '#c4b5fd';
-      c.fillText(`COMBO ${this.combo}`, left - 28, v.strikeY - 72);
-      const ox = left - 70;
-      const oy = v.strikeY - 18;
-      const R = 34;
-      c.fillStyle = 'rgba(10,6,16,0.85)';
-      c.beginPath();
-      c.arc(ox, oy, R, 0, Math.PI * 2);
-      c.fill();
-      const filled = Math.min(4, Math.floor(this.combo / 10) + 1) >= 4 ? 10 : this.combo % 10;
-      for (let k = 0; k < 10; k++) {
-        const a0 = -Math.PI / 2 + (k / 10) * Math.PI * 2 + 0.05;
-        const a1 = a0 + (Math.PI * 2) / 10 - 0.1;
-        c.strokeStyle = k < filled ? multCol : 'rgba(255,255,255,0.12)';
-        c.lineWidth = 6;
-        c.beginPath();
-        c.arc(ox, oy, R - 4, a0, a1);
-        c.stroke();
-      }
-      c.textAlign = 'center';
-      c.fillStyle = multCol;
-      c.font = font(700, 26);
-      c.fillText(`x${mult}`, ox, oy + 9);
+      // placar à esquerda da pista
+      const k = Math.max(0.78, Math.min(1, H / 900));
+      const cw2 = Math.max(150, Math.min(210, (boardL - 36) / k));
+      const ch2 = 146;
+      const x2 = boardL - 22 - cw2 * k;
+      const y2 = Math.min(Math.max(v.strikeY - 88 * k, this.belowMinis(x2, x2 + cw2 * k)), H - ch2 * k - 8);
+      c.save();
+      c.translate(x2, y2);
+      c.scale(k, k);
+      this.drawScoreCard(c, 0, 0, cw2, ch2, mult, multCol, now);
+      c.restore();
       // medidores à direita
-      this.drawMeters(c, right + 30, v.strikeY - 170, 18, 170, false);
+      const mw = 100;
+      const mh = 168;
+      const x3 = boardR + 22;
+      const y3 = Math.min(Math.max(v.strikeY + 40 - mh * k, this.belowMinis(x3, x3 + mw * k) + 30 * k), H - mh * k - 8);
+      c.save();
+      c.translate(x3, y3);
+      c.scale(k, k);
+      this.drawMeters(c, 0, 0, mw, mh, false);
+      c.restore();
     }
 
     // ataques recebidos
     const active = Object.entries(this.effects);
     if (active.length) {
-      c.textAlign = 'center';
       active.forEach(([k, e], idx) => {
         const info = ATTACK_INFO[k];
         const left = Math.max(0, (e.until - now) / 7000);
-        const y = (this.narrow ? H * 0.17 : 92) + idx * 46;
-        c.fillStyle = 'rgba(150,10,40,0.75)';
-        c.fillRect(W / 2 - 170, y - 22, 340, 40);
-        c.fillStyle = '#ffccd5';
-        c.fillRect(W / 2 - 170, y + 14, 340 * left, 4);
+        const bw = Math.min(380, W - 24);
+        const y = (n ? Math.max(H * 0.17, (this._hudBottom || 0) + 34) : 96) + idx * 52;
+        const shake = left > 0.92 ? Math.sin(now * 0.08) * 4 * (left - 0.92) * 12 : 0;
+        const x = W / 2 - bw / 2 + shake;
+        glass(c, x, y - 25, bw, 44, 12, '#ff1744', 1);
+        c.textAlign = 'center';
+        c.font = font(700, n ? 15 : 17);
         c.fillStyle = '#fff';
-        c.font = font(700, 17);
-        c.fillText(`${info.icon} ${info.label.toUpperCase()}! — de ${e.from}`, W / 2, y + 4);
+        c.fillText(fit(c, `${info.icon} ${info.label.toUpperCase()}! — de ${e.from}`, bw - 24), W / 2 + shake, y + 1);
+        rr(c, x + 14, y + 9, bw - 28, 3, 1.5);
+        c.fillStyle = 'rgba(255,255,255,0.15)';
+        c.fill();
+        rr(c, x + 14, y + 9, Math.max(3, (bw - 28) * left), 3, 1.5);
+        c.fillStyle = '#ffccd5';
+        c.fill();
       });
     }
   }
 
-  /** Banda contra banda: cabo de guerra no topo e, à esquerda, o placar de cada banda com os integrantes. */
-  drawBandBoard(c, font) {
-    const { W } = this;
+  /** Cartão com pontos, multiplicador (mostrador) e combo. */
+  drawScoreCard(c, x, y, w, h, mult, multCol, now) {
+    glass(c, x, y, w, h, 14, this.powerActive ? '#a855f7' : null, 0.8);
+    c.textAlign = 'left';
+    c.font = font(600, 10.5);
+    c.fillStyle = '#a596b8';
+    c.fillText('PONTOS', x + 14, y + 22);
+    const txt = Math.floor(this.score).toLocaleString('pt-BR');
+    let size = 34;
+    c.font = font(700, size);
+    const tw = c.measureText(txt).width;
+    if (tw > w - 28) size = Math.floor((size * (w - 28)) / tw);
+    c.textAlign = 'right';
+    c.font = font(700, size);
+    c.shadowColor = this.powerActive ? 'rgba(232,121,249,0.7)' : 'rgba(255,46,99,0.6)';
+    c.shadowBlur = 14;
+    c.fillStyle = '#ffffff';
+    c.fillText(txt, x + w - 14, y + 58);
+    c.shadowBlur = 0;
+    c.shadowColor = 'transparent';
+    c.fillStyle = 'rgba(255,255,255,0.08)';
+    c.fillRect(x + 14, y + 72, w - 28, 1);
+    const R = 30;
+    const oy = y + 72 + (h - 72) / 2;
+    this.drawDial(c, x + 14 + R, oy, R, mult, multCol, now);
+    c.textAlign = 'right';
+    c.font = font(600, 10.5);
+    c.fillStyle = '#a596b8';
+    c.fillText('COMBO', x + w - 14, oy - 8);
+    c.font = font(700, 24);
+    c.fillStyle = '#f5f3ff';
+    c.fillText(String(this.combo), x + w - 14, oy + 18);
+  }
+
+  /** Mostrador do multiplicador: disco com relevo, 10 segmentos acesos pelo combo e o xN no meio. */
+  drawDial(c, ox, oy, R, mult, multCol, now) {
+    const bump = this.multBumpAt ? Math.max(0, 1 - (now - this.multBumpAt) / 400) : 0;
+    let g = c.createRadialGradient(ox - R * 0.3, oy - R * 0.4, 2, ox, oy, R);
+    g.addColorStop(0, '#3d2e52');
+    g.addColorStop(1, '#0a0612');
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(ox, oy, R, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.14)';
+    c.lineWidth = 1;
+    c.stroke();
+    const filled = Math.min(4, Math.floor(this.combo / 10) + 1) >= 4 ? 10 : this.combo % 10;
+    c.lineCap = 'butt';
+    c.lineWidth = 5;
+    for (let k = 0; k < 10; k++) {
+      const a0 = -Math.PI / 2 + (k / 10) * Math.PI * 2 + 0.06;
+      const a1 = a0 + (Math.PI * 2) / 10 - 0.12;
+      const on = k < filled;
+      if (on) {
+        c.strokeStyle = rgba(multCol, 0.25);
+        c.lineWidth = 10;
+        c.beginPath();
+        c.arc(ox, oy, R - 5, a0, a1);
+        c.stroke();
+        c.lineWidth = 5;
+      }
+      c.strokeStyle = on ? multCol : 'rgba(255,255,255,0.1)';
+      c.beginPath();
+      c.arc(ox, oy, R - 5, a0, a1);
+      c.stroke();
+    }
+    g = c.createRadialGradient(ox - R * 0.2, oy - R * 0.3, 1, ox, oy, R * 0.7);
+    g.addColorStop(0, '#2c2039');
+    g.addColorStop(1, '#07040b');
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(ox, oy, R * 0.66, 0, Math.PI * 2);
+    c.fill();
+    if (bump > 0) {
+      c.globalCompositeOperation = 'lighter';
+      c.globalAlpha = bump * 0.8;
+      c.drawImage(glowSprite(multCol), ox - R * 2, oy - R * 2, R * 4, R * 4);
+      c.globalAlpha = 1;
+      c.globalCompositeOperation = 'source-over';
+    }
+    const sc = 1 + 0.25 * Math.sin(bump * Math.PI);
+    c.save();
+    c.translate(ox, oy + 7);
+    c.scale(sc, sc);
+    c.textAlign = 'center';
+    text3D(c, `x${mult}`, 0, 0, 21, multCol, { depth: 3, glow: 10 });
+    c.restore();
+  }
+
+  /** Banda contra banda: cabo de guerra e o placar de cada banda com os integrantes (no celular e em telas baixas, só os totais). */
+  drawBandBoard(c, x, top) {
+    const { W, H } = this;
+    const n = this.narrow;
+    const compact = n || H < 760;
     const my = this.bands.myTeam;
     const teams = my === 'B' ? ['B', 'A'] : ['A', 'B']; // a sua banda primeiro
     const rows = { A: [], B: [] };
@@ -856,121 +1420,208 @@ export class Game {
     const total = (t) => rows[t].reduce((a, r) => a + r.score, 0);
     const name = (t) => this.bands.names?.[t] || `Banda ${t}`;
 
-    // cabo de guerra
+    // cabo de guerra: no topo, no meio (no celular, em cima do placar das bandas)
     const ta = total('A');
     const tb = total('B');
     const share = ta + tb > 0 ? ta / (ta + tb) : 0.5;
-    const bw = Math.min(W * 0.42, 520);
-    const x0 = W / 2 - bw / 2;
-    const y0 = 14;
-    c.fillStyle = 'rgba(10,6,16,0.75)';
-    c.fillRect(x0 - 4, y0 - 4, bw + 8, 18);
-    c.fillStyle = BAND_COLORS.A;
-    c.fillRect(x0, y0, bw * share, 10);
-    c.fillStyle = BAND_COLORS.B;
-    c.fillRect(x0 + bw * share, y0, bw * (1 - share), 10);
+    const rw = n ? Math.min(W * 0.56, 300) : 242;
+    const bw = n ? rw - 24 : Math.min(W * 0.4, 520);
+    const x0 = n ? x + 12 : W / 2 - bw / 2;
+    const y0 = n ? top + 12 : 18;
+    if (n) glass(c, x, top, rw, 30, 10);
+    else glass(c, x0 - 12, y0 - 9, bw + 24, 52, 14);
+    c.save();
+    rr(c, x0, y0, bw, 8, 4);
+    c.clip();
+    let g = c.createLinearGradient(0, y0, 0, y0 + 8);
+    g.addColorStop(0, shade(BAND_COLORS.A, 0.35));
+    g.addColorStop(1, shade(BAND_COLORS.A, -0.2));
+    c.fillStyle = g;
+    c.fillRect(x0, y0, bw * share, 8);
+    g = c.createLinearGradient(0, y0, 0, y0 + 8);
+    g.addColorStop(0, shade(BAND_COLORS.B, 0.35));
+    g.addColorStop(1, shade(BAND_COLORS.B, -0.2));
+    c.fillStyle = g;
+    c.fillRect(x0 + bw * share, y0, bw * (1 - share), 8);
+    c.restore();
+    c.globalCompositeOperation = 'lighter';
+    c.drawImage(glowSprite('#ffffff'), x0 + bw * share - 13, y0 - 9, 26, 26);
+    c.globalCompositeOperation = 'source-over';
+    rr(c, x0 + bw * share - 2, y0 - 5, 4, 18, 2);
     c.fillStyle = '#fff';
-    c.fillRect(x0 + bw * share - 1.5, y0 - 4, 3, 18);
-    c.font = font(700, 13);
-    c.textAlign = 'left';
-    c.fillStyle = '#ffd0d6';
-    c.fillText(`${name('A')} ${ta.toLocaleString('pt-BR')}`, x0, y0 + 30);
-    c.textAlign = 'right';
-    c.fillStyle = '#cfe2ff';
-    c.fillText(`${tb.toLocaleString('pt-BR')} ${name('B')}`, x0 + bw, y0 + 30);
+    c.fill();
+    if (!n) {
+      c.font = font(700, 13);
+      c.textAlign = 'left';
+      c.fillStyle = '#ffd0d6';
+      c.fillText(`${name('A')} ${ta.toLocaleString('pt-BR')}`, x0, y0 + 29);
+      c.textAlign = 'right';
+      c.fillStyle = '#cfe2ff';
+      c.fillText(`${tb.toLocaleString('pt-BR')} ${name('B')}`, x0 + bw, y0 + 29);
+    }
 
-    // placar das bandas à esquerda
-    let y = 76;
-    c.textAlign = 'left';
+    // placar das bandas
+    let y = n ? top + 36 : top;
     for (const t of teams) {
       if (!rows[t].length) continue;
-      c.fillStyle = rgba(BAND_COLORS[t], t === my ? 0.32 : 0.2);
-      c.fillRect(12, y - 16, 230, 23);
-      c.fillStyle = BAND_COLORS[t];
-      c.fillRect(12, y - 16, 4, 23);
-      c.font = font(700, 14);
-      c.fillStyle = '#fff';
-      c.fillText(`${name(t)}${t === my ? ' (sua)' : ''}`, 22, y);
-      c.textAlign = 'right';
-      c.fillText(total(t).toLocaleString('pt-BR'), 236, y);
+      const list = compact ? [] : rows[t].sort((a, b) => b.score - a.score);
+      const head = n ? 24 : 26;
+      const ch = head + (list.length ? list.length * 16 + 6 : 0);
+      glass(c, x, y, rw, ch, n ? 8 : 10, BAND_COLORS[t], t === my ? 1 : 0.55);
+      c.font = font(700, n ? 12 : 14);
       c.textAlign = 'left';
-      y += 21;
-      for (const r of rows[t].sort((a, b) => b.score - a.score)) {
+      c.fillStyle = '#fff';
+      const hy = y + head / 2 + (n ? 4 : 5);
+      c.fillText(fit(c, `${name(t)}${t === my ? ' (sua)' : ''}`, rw - 90), x + 12, hy);
+      c.textAlign = 'right';
+      c.fillText(total(t).toLocaleString('pt-BR'), x + rw - 12, hy);
+      let ry = y + head + 12;
+      for (const r of list) {
         c.font = font(r.me ? 700 : 500, 12);
-        c.fillStyle = r.el ? '#6b6478' : r.me ? '#fff' : '#d8cfe6';
-        c.fillText(`${r.el ? '☠ ' : ''}${r.name}`, 28, y);
-        c.textAlign = 'right';
-        c.fillText(r.score.toLocaleString('pt-BR'), 236, y);
         c.textAlign = 'left';
-        y += 15;
+        c.fillStyle = r.el ? '#6b6478' : r.me ? '#fff' : '#d8cfe6';
+        c.fillText(fit(c, `${r.el ? '☠ ' : ''}${r.name}`, rw - 100), x + 18, ry);
+        c.textAlign = 'right';
+        c.fillText(r.score.toLocaleString('pt-BR'), x + rw - 12, ry);
+        ry += 16;
       }
-      y += 10;
+      y += ch + (n ? 5 : 8);
     }
+    this._boardBottom = y;
   }
 
   drawMeters(c, x, y, w, h, horizontal) {
-    const font = (wt, s) => `${wt} ${s}px "Chakra Petch", system-ui, sans-serif`;
+    const rockCol = this.rock > 0.6 ? '#22c55e' : this.rock > 0.3 ? '#facc15' : '#ef4444';
+    const ready = this.power >= 0.5 && !this.powerActive && this.canPlay();
+    const pulse = ready ? 0.6 + 0.4 * Math.sin(performance.now() * 0.012) : 1;
+    const keyName = this.settings.powerKey === 'Space' ? 'ESPAÇO' : this.settings.powerKey.replace(/^Key|^Digit/, '');
     if (horizontal) {
-      c.fillStyle = 'rgba(255,255,255,0.1)';
-      c.fillRect(x, y, w, h);
-      c.fillStyle = this.rock > 0.6 ? '#22c55e' : this.rock > 0.3 ? '#facc15' : '#ef4444';
-      c.fillRect(x, y, w * this.rock, h);
-      c.fillStyle = 'rgba(255,255,255,0.1)';
-      c.fillRect(x, y + h + 6, w, h);
-      c.fillStyle = '#a855f7';
-      c.fillRect(x, y + h + 6, w * this.power, h);
+      glass(c, x, y, w, h, 10);
+      const lw = 56;
+      const bx = x + 10 + lw;
+      const bw = w - 20 - lw;
       c.textAlign = 'left';
-      c.font = font(600, 11);
+      c.font = font(600, 9.5);
       c.fillStyle = '#a596b8';
-      c.fillText('PLATEIA · PODER', x, y - 6);
+      c.fillText('PLATEIA', x + 10, y + 15);
+      c.fillStyle = ready ? `rgba(232,121,249,${pulse})` : '#a596b8';
+      c.fillText(ready ? 'PODER ⚡' : 'PODER', x + 10, y + 30);
+      this.pill(c, bx, y + 9, bw, 7, this.rock, rockCol);
+      this.pill(c, bx, y + 24, bw, 7, this.power, this.powerActive ? '#f0abfc' : `rgba(168,85,247,${pulse})`, 0.5);
       return;
     }
-    // plateia (vertical)
-    const g = c.createLinearGradient(0, y + h, 0, y);
+    glass(c, x, y, w, h, 14, this.powerActive ? '#a855f7' : null, 0.7);
+    const th = h - 44;
+    const ty = y + 14;
+    // plateia
+    const rx = x + 22;
+    const rw = 18;
+    const g = c.createLinearGradient(0, ty + th, 0, ty);
     g.addColorStop(0, '#ef4444');
     g.addColorStop(0.45, '#facc15');
     g.addColorStop(1, '#22c55e');
-    c.fillStyle = 'rgba(10,6,16,0.8)';
-    c.fillRect(x - 3, y - 3, w + 6, h + 6);
-    c.fillStyle = g;
-    c.globalAlpha = 0.35;
-    c.fillRect(x, y, w, h);
-    c.globalAlpha = 1;
-    const ry = y + h * (1 - this.rock);
-    c.fillStyle = g;
-    c.fillRect(x, ry, w, y + h - ry);
+    this.tube(c, rx, ty, rw, th, 1, g, 0.22);
+    this.tube(c, rx, ty, rw, th, this.rock, g, 1);
+    const ry = ty + th * (1 - this.rock);
+    c.globalCompositeOperation = 'lighter';
+    c.drawImage(glowSprite(rockCol), rx - 14, ry - 10, rw + 28, 20);
+    c.globalCompositeOperation = 'source-over';
     c.fillStyle = '#fff';
     c.beginPath();
-    c.moveTo(x - 9, ry);
-    c.lineTo(x - 2, ry - 5);
-    c.lineTo(x - 2, ry + 5);
+    c.moveTo(rx - 9, ry);
+    c.lineTo(rx - 2, ry - 5);
+    c.lineTo(rx - 2, ry + 5);
     c.fill();
     // poder vilão
-    const px = x + w + 14;
-    const pw = 14;
-    c.fillStyle = 'rgba(10,6,16,0.8)';
-    c.fillRect(px - 3, y - 3, pw + 6, h + 6);
-    const ph = h * this.power;
-    const ready = this.power >= 0.5 && !this.powerActive;
-    const pulse = ready ? 0.6 + 0.4 * Math.sin(performance.now() * 0.012) : 1;
-    c.fillStyle = this.powerActive ? '#f0abfc' : `rgba(168,85,247,${pulse})`;
-    c.fillRect(px, y + h - ph, pw, ph);
-    c.fillStyle = 'rgba(255,255,255,0.5)';
-    c.fillRect(px - 3, y + h / 2, pw + 6, 2);
-    c.save();
-    c.translate(x - 16, y + h);
-    c.rotate(-Math.PI / 2);
-    c.textAlign = 'left';
-    c.font = font(600, 11);
+    const pw = 16;
+    const px = x + w - 22 - pw;
+    let pg;
+    if (this.powerActive) {
+      pg = c.createLinearGradient(0, ty + th, 0, ty);
+      pg.addColorStop(0, '#c026d3');
+      pg.addColorStop(1, '#f5d0fe');
+    } else {
+      pg = c.createLinearGradient(0, ty + th, 0, ty);
+      pg.addColorStop(0, `rgba(109,40,217,${pulse})`);
+      pg.addColorStop(1, `rgba(192,132,252,${pulse})`);
+    }
+    if (ready || this.powerActive) {
+      c.globalCompositeOperation = 'lighter';
+      c.globalAlpha = this.powerActive ? 0.7 : 0.45 * pulse;
+      c.drawImage(glowSprite('#a855f7'), px - 22, ty + th * (1 - this.power) - 20, pw + 44, th * this.power + 40);
+      c.globalAlpha = 1;
+      c.globalCompositeOperation = 'source-over';
+    }
+    this.tube(c, px, ty, pw, th, this.power, pg, 1);
+    c.fillStyle = 'rgba(255,255,255,0.55)';
+    c.fillRect(px - 4, ty + th / 2 - 0.5, pw + 8, 1.5);
+    // rótulos
+    c.textAlign = 'center';
+    c.font = font(600, 9.5);
     c.fillStyle = '#a596b8';
-    c.fillText('PLATEIA', 0, 0);
-    c.restore();
+    c.fillText('PLATEIA', rx + rw / 2, y + h - 13);
+    c.fillStyle = this.powerActive ? '#f0abfc' : ready ? `rgba(232,121,249,${pulse})` : '#a596b8';
+    c.fillText('PODER', px + pw / 2, y + h - 13);
     if (ready) {
-      c.textAlign = 'left';
-      c.font = font(700, 13);
-      c.fillStyle = `rgba(232,121,249,${pulse})`;
-      const keyName = this.settings.powerKey === 'Space' ? 'ESPAÇO' : this.settings.powerKey.replace(/^Key|^Digit/, '');
-      c.fillText(`${keyName}!`, px - 4, y - 10);
+      c.font = font(700, 12);
+      const kw = c.measureText(`${keyName}!`).width + 20;
+      glass(c, x + w / 2 - kw / 2, y - 30, kw, 22, 11, '#a855f7', pulse);
+      c.fillStyle = `rgba(245,208,254,${0.7 + 0.3 * pulse})`;
+      c.fillText(`${keyName}!`, x + w / 2, y - 15);
+    }
+  }
+
+  /** Barra horizontal arredondada (medidores do celular). */
+  pill(c, x, y, w, h, frac, fill, mark) {
+    rr(c, x, y, w, h, h / 2);
+    c.fillStyle = 'rgba(0,0,0,0.45)';
+    c.fill();
+    if (frac > 0) {
+      rr(c, x, y, Math.max(h, w * frac), h, h / 2);
+      c.fillStyle = fill;
+      c.fill();
+      rr(c, x + 2, y + 1, Math.max(0, w * frac - 4), h * 0.35, h * 0.2);
+      c.fillStyle = 'rgba(255,255,255,0.3)';
+      c.fill();
+    }
+    if (mark) {
+      c.fillStyle = 'rgba(255,255,255,0.6)';
+      c.fillRect(x + w * mark - 0.5, y - 2, 1, h + 4);
+    }
+  }
+
+  /** Tubo de vidro vertical, cheio de baixo para cima até frac. */
+  tube(c, x, y, w, h, frac, fill, alpha) {
+    if (alpha === 1) {
+      rr(c, x, y, w, h, w / 2);
+      c.fillStyle = 'rgba(0,0,0,0.5)';
+      c.fill();
+    }
+    const fh = h * Math.max(0, Math.min(1, frac));
+    if (fh > 0.5) {
+      c.save();
+      rr(c, x, y, w, h, w / 2);
+      c.clip();
+      c.globalAlpha = alpha;
+      c.fillStyle = fill;
+      c.fillRect(x, y + h - fh, w, fh);
+      c.globalAlpha = 1;
+      if (alpha === 1) {
+        const gl = c.createLinearGradient(x, 0, x + w, 0);
+        gl.addColorStop(0, 'rgba(255,255,255,0.05)');
+        gl.addColorStop(0.3, 'rgba(255,255,255,0.4)');
+        gl.addColorStop(0.55, 'rgba(255,255,255,0)');
+        gl.addColorStop(1, 'rgba(0,0,0,0.3)');
+        c.fillStyle = gl;
+        c.fillRect(x, y + h - fh, w, fh);
+      }
+      c.restore();
+    }
+    if (alpha === 1) {
+      rr(c, x, y, w, h, w / 2);
+      c.strokeStyle = 'rgba(255,255,255,0.16)';
+      c.lineWidth = 1;
+      c.stroke();
     }
   }
 
@@ -979,21 +1630,19 @@ export class Game {
     c.textAlign = 'center';
     for (const p of this.popups) {
       const age = (now - p.born) / 1000;
-      const dur = p.big ? 1.3 : 0.45;
+      const dur = p.big ? 1.3 : 0.5;
       if (age > dur) continue;
       const k = age / dur;
-      const y = p.big ? v.strikeY - (v.strikeY - v.topY) * 0.45 - k * 30 : v.strikeY - 70 - k * 26;
-      const s = (p.big ? 30 : 22) * p.scale * (1 + 0.25 * Math.max(0, 1 - age * 8));
-      c.globalAlpha = 1 - k * k;
-      c.font = `700 ${s}px "Chakra Petch", system-ui, sans-serif`;
-      c.lineWidth = 5;
-      c.strokeStyle = 'rgba(0,0,0,0.7)';
-      c.strokeText(p.text, v.cx, y);
-      c.fillStyle = p.color;
-      c.fillText(p.text, v.cx, y);
+      const y = p.big ? v.strikeY - (v.strikeY - v.topY) * 0.45 - k * 30 : v.strikeY - v.laneW * 1.3 - k * 26;
+      // entra estourando (passa um pouco do tamanho e volta)
+      const e = Math.min(1, age / 0.14);
+      const pop = e < 1 ? 0.55 + 0.6 * Math.sin(e * Math.PI * 0.75) : 1;
+      const s = (p.big ? 30 : 25) * p.scale * pop;
+      c.globalAlpha = k < 0.65 ? 1 : 1 - (k - 0.65) / 0.35;
+      text3D(c, p.text, v.cx, y, s, p.color, { depth: p.big ? 5 : 3, glow: p.big ? 20 : 12 });
     }
     c.globalAlpha = 1;
-    this.popups = this.popups.filter((p) => (now - p.born) / 1000 < (p.big ? 1.3 : 0.45));
+    this.popups = this.popups.filter((p) => (now - p.born) / 1000 < (p.big ? 1.3 : 0.5));
   }
 
   drawOverlayText(c, t, now) {
@@ -1002,41 +1651,38 @@ export class Game {
     if (t < 0.6) {
       const txt = t < 0 ? String(Math.min(9, Math.ceil(-t))) : 'VAI!';
       const frac = t < 0 ? 1 - (-t % 1) : t / 0.6;
-      c.globalAlpha = t < 0 ? 1 : 1 - frac;
-      c.font = `${Math.round(110 + frac * 40)}px "Metal Mania", "Chakra Petch", sans-serif`;
-      c.fillStyle = '#ff2e63';
-      c.shadowColor = '#ff2e63';
-      c.shadowBlur = 30;
-      c.fillText(txt, W / 2, H * 0.45);
-      c.shadowBlur = 0;
+      c.globalAlpha = t < 0 ? Math.min(1, 0.3 + frac * 3) : 1 - frac;
+      text3D(c, txt, W / 2, H * 0.45, Math.round(110 + frac * 40), '#ff2e63', { depth: 8, glow: 34, family: DISPLAY });
       c.globalAlpha = 1;
       if (t < -0.2) {
-        c.font = '600 16px "Chakra Petch", system-ui, sans-serif';
-        c.fillStyle = '#c4b5fd';
+        c.font = font(600, this.narrow ? 13 : 15);
         const keys = this.settings.keys.slice(0, this.L).map((k) => k.replace(/^Key|^Digit/, '')).join('  ');
-        c.fillText(`Teclas: ${keys}   ·   Poder Vilão: ${this.settings.powerKey === 'Space' ? 'Espaço' : this.settings.powerKey}`, W / 2, H * 0.45 + 50);
+        const hint = `Teclas: ${keys}   ·   Poder Vilão: ${this.settings.powerKey === 'Space' ? 'Espaço' : this.settings.powerKey}`;
+        const hw = Math.min(W - 24, c.measureText(hint).width + 36);
+        glass(c, W / 2 - hw / 2, H * 0.45 + 32, hw, 34, 17);
+        c.fillStyle = '#d8ccf5';
+        c.fillText(fit(c, hint, hw - 24), W / 2, H * 0.45 + 54);
       }
     }
     if (this.eliminated) {
-      c.font = '64px "Metal Mania", "Chakra Petch", sans-serif';
-      c.fillStyle = '#f87171';
-      c.fillText('ELIMINADO', W / 2, H * 0.42);
-      c.font = '600 16px "Chakra Petch", system-ui, sans-serif';
+      text3D(c, 'ELIMINADO', W / 2, H * 0.42, this.narrow ? 48 : 64, '#f87171', { depth: 6, glow: 24, family: DISPLAY });
+      c.font = font(600, this.narrow ? 13 : 16);
+      const msg = 'A plateia te expulsou do palco. Assista seus rivais até o fim.';
+      const mw = Math.min(W - 24, c.measureText(msg).width + 36);
+      glass(c, W / 2 - mw / 2, H * 0.42 + 18, mw, 34, 17, '#ef4444', 0.6);
       c.fillStyle = '#fecaca';
-      c.fillText('A plateia te expulsou do palco. Assista seus rivais até o fim.', W / 2, H * 0.42 + 36);
+      c.fillText(fit(c, msg, mw - 24), W / 2, H * 0.42 + 40);
     }
     if (this.failed) {
-      c.font = '64px "Metal Mania", "Chakra Petch", sans-serif';
-      c.fillStyle = '#f87171';
-      c.fillText('VOCÊ FOI VAIADO!', W / 2, H * 0.42);
+      text3D(c, 'VOCÊ FOI VAIADO!', W / 2, H * 0.42, this.narrow ? 40 : 64, '#f87171', { depth: 6, glow: 24, family: DISPLAY });
     }
     if (this.finished && this.mode === 'online' && !this.failed) {
-      c.fillStyle = 'rgba(6,3,11,0.6)';
-      c.fillRect(0, H * 0.4 - 50, W, 90);
-      c.font = '700 22px "Chakra Petch", system-ui, sans-serif';
+      const bw = Math.min(620, W - 24);
+      glass(c, W / 2 - bw / 2, H * 0.4 - 38, bw, 60, 16);
+      c.font = font(700, this.narrow ? 16 : 22);
       c.fillStyle = '#f5f3ff';
       const dots = '.'.repeat(1 + (Math.floor(now / 400) % 3));
-      c.fillText(`Fim da música! Esperando os outros vilões${dots}`, W / 2, H * 0.4);
+      c.fillText(fit(c, `Fim da música! Esperando os outros vilões${dots}`, bw - 24), W / 2, H * 0.4);
     }
   }
 }
