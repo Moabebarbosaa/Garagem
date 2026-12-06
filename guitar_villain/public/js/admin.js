@@ -1,4 +1,4 @@
-// Guitar Villain — painel do admin (/admin): envio e edição das músicas e montagem do Modo Carreira.
+// Band Hero — painel do admin (/admin): envio e edição das músicas e montagem do Modo Carreira.
 import { AudioEngine } from './audio.js';
 import { PARTS, PART_LABEL } from './chart.js';
 import { formatTime } from './music.js';

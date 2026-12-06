@@ -1,4 +1,4 @@
-// Guitar Villain — o show no fundo do modo 3D: palco, banda (vocal, guitarra, baixo, teclado e bateria), plateia em
+// Band Hero — o show no fundo do modo 3D: palco, banda (vocal, guitarra, baixo, teclado e bateria), plateia em
 // pé perto do palco, fumaça e chuva de faíscas quando alguém ativa o Poder Vilão. Tudo se mexe no ritmo da música.
 // Os músicos são bonecos simples (cilindros e esferas) com "ossos" (grupos) que giram a cada quadro.
 // Usa só as peças do Three.js que já estão no pacote de public/vendor (veja tools/three-vendor.js).

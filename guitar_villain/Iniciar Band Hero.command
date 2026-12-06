@@ -1,5 +1,5 @@
 #!/bin/bash
-# Guitar Villain — clique duas vezes neste arquivo para ligar o servidor do jogo.
+# Band Hero — clique duas vezes neste arquivo para ligar o servidor do jogo.
 cd "$(dirname "$0")"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.volta/bin:$PATH"
 [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh"

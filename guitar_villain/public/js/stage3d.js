@@ -1,4 +1,4 @@
-// Guitar Villain — pista e palco em 3D de verdade (Three.js), com bloom. É o modo "Gráficos: Alto".
+// Band Hero — pista e palco em 3D de verdade (Three.js), com bloom. É o modo "Gráficos: Alto".
 //
 // A câmera da pista é calculada a partir da vista 2D (makeView): a linha de acerto, a largura das cores e a
 // perspectiva caem exatamente nos mesmos pixels do modo Leve. Por isso o placar, as partículas, os textos e o
@@ -1141,7 +1141,7 @@ export function createStage3D(canvas) {
     const s = new Stage3D(canvas);
     return s.ok ? s : null;
   } catch (err) {
-    console.warn('Guitar Villain: modo 3D indisponível', err);
+    console.warn('Band Hero: modo 3D indisponível', err);
     return null;
   }
 }

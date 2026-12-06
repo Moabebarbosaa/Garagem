@@ -1,4 +1,6 @@
-# 🎸 Guitar Villain
+<p align="center"><img src="public/img/logo.svg" alt="Band Hero" width="420"></p>
+
+# 🎸 Band Hero
 
 Jogo de ritmo no navegador, no estilo Guitar Hero, com **multiplayer online para 2 a 8 pessoas**.
 As notas descem pela pista e você aperta a tecla da cor certa no tempo da música. Se errar, a sua guitarra some da mixagem e a plateia vaia.
@@ -24,6 +26,8 @@ Requer Node.js 18 ou mais novo.
 npm install
 npm start
 ```
+
+No Mac dá para ligar o servidor com dois cliques em `Iniciar Band Hero.command`.
 
 Abra http://localhost:3000. A porta muda com a variável `PORT` (ex.: `PORT=8080 npm start`).
 
@@ -51,6 +55,7 @@ Depois é só: **Multiplayer** → **Criar sala aberta** (ou **Criar sala de ban
 - **Celular/tablet:** toque nas cores na parte de baixo da pista. O botão ⚡ ativa o Poder Vilão. Durante a partida o navegador não seleciona texto nem abre menu quando você segura o dedo numa nota longa. No iPhone e no iPad a música toca mesmo com o aparelho no modo silencioso, como num app de música (isso pausa a música de outros apps enquanto o jogo toca).
 - **Gráficos:** em **Configurações → Gráficos**, *Alto* (o padrão) desenha a pista e o show em 3D de verdade, com brilho (bloom), luzes e reflexos; *Leve* usa o desenho 2D, mais rápido em aparelhos fracos. Se o aparelho não tiver WebGL 2, o jogo usa o Leve sozinho, e se o 3D ficar lento ele baixa a resolução aos poucos.
 - **O show:** atrás da pista tem um palco com a banda inteira (vocal, guitarra, baixo, teclado e bateria) tocando no ritmo da música e a plateia lotando a pista, do palco até a frente da tela. O músico do instrumento que você escolheu fica sob um canhão de luz e para de tocar quando você erra (na pista Geral, é o do trecho atual). A plateia pula mais quando o medidor está alto, e o Poder Vilão solta faíscas no palco. No modo Leve a banda aparece em silhueta.
+- **Tela cheia:** botão no canto do menu principal, botão na pausa e opção em **Configurações → Tela cheia**, que também pode entrar em tela cheia sozinha ao começar cada partida. O Esc sai da tela cheia; no Treino e na Carreira a música pausa junto. No iPhone o navegador não deixa uma página ocupar a tela toda: adicione o jogo à Tela de Início (Compartilhar → Adicionar à Tela de Início) e ele abre em tela cheia, com o ícone do jogo.
 - **Quem está online:** o menu principal e a tela do Multiplayer mostram quantas pessoas estão com o jogo aberto agora. Duas abas no mesmo aparelho contam como uma pessoa. Uma aba escondida há mais de 1 minuto deixa de contar (a não ser que esteja numa sala). `/api/online` também informa quantas estão no meio de uma música.
 
 ### Dificuldades
@@ -188,6 +193,9 @@ senha-admin.txt      opcional: a senha do admin (fora do git)
 public/
   index.html         telas: menu principal, carreira, multiplayer, sala, jogo, resultado, configurações, ajuda
   admin.html         painel do admin (/admin): músicas e Modo Carreira
+  manifest.webmanifest  nome, ícones e tela cheia para quem instala o jogo (Tela de Início do celular)
+  favicon.svg        ícone da aba (palheta com "BH")
+  img/logo.svg       logo do Band Hero (texto em curvas, não depende de fonte); img/icon-*.png e apple-touch-icon.png são os ícones de app
   css/admin.css      estilos só do painel do admin
   css/style.css
   js/main.js         menu, carreira, treino, salas online (inclusive banda contra banda) e resultados
@@ -210,6 +218,8 @@ public/
   js/settings.js     configurações e recordes salvos no navegador
 tools/three-vendor.js  lista do que o jogo usa do Three.js; o comentário no topo diz como gerar o arquivo de public/vendor
 ```
+
+O jogo se chamava Guitar Villain. As chaves salvas no navegador (`guitar-villain-settings`, `guitar-villain-best`, `guitar-villain-career`) e o nome do serviço em `render.yaml` continuam com o nome antigo, para ninguém perder configurações, recordes e progresso, e para o endereço publicado não mudar.
 
 O servidor manda os arquivos de `public/vendor` comprimidos e com cache de um ano (a versão está no nome do arquivo).
 

@@ -1,4 +1,4 @@
-// Guitar Villain — conexão com o servidor e sincronização de relógio.
+// Band Hero — conexão com o servidor e sincronização de relógio.
 export class Net {
   constructor() {
     this.ws = null;

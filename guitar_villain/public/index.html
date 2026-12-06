@@ -4,9 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <meta name="theme-color" content="#07040c">
-  <meta name="description" content="Guitar Villain — jogo de ritmo no navegador. Carreira, treino e multiplayer online com amigos.">
-  <title>Guitar Villain</title>
+  <meta name="description" content="Band Hero — jogo de ritmo no navegador. Carreira, treino e multiplayer online com amigos.">
+  <title>Band Hero</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <!-- adicionado à tela de início do celular, o jogo abre em tela cheia (no iPhone é o único jeito) -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Band Hero">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=Metal+Mania&display=swap" rel="stylesheet">
@@ -17,9 +24,9 @@
 
   <!-- MENU PRINCIPAL -->
   <section id="screen-home" class="screen active">
+    <button class="fs-corner" data-fs="icon" aria-label="Tela cheia" title="Tela cheia"><svg class="fs-in" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg><svg class="fs-out" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg></button>
     <header class="logo">
-      <span class="logo-top">GUITAR</span>
-      <h1>Villain</h1>
+      <h1><img class="logo-img" src="img/logo.svg" alt="Band Hero" width="780" height="442" draggable="false"></h1>
       <p class="tagline">Toque alto. Toque sujo. Derrube seus amigos.</p>
     </header>
     <p class="online-pill hidden" data-online aria-live="polite"></p>
@@ -183,6 +190,7 @@
         <h2 id="pause-title">Pausado</h2>
         <button id="btn-resume" class="btn primary big">Continuar</button>
         <button id="btn-restart" class="btn solo-only">Recomeçar</button>
+        <button class="btn" data-fs="text">Tela cheia</button>
         <button id="btn-quit" class="btn ghost">Sair da partida</button>
       </div>
     </div>
@@ -242,6 +250,14 @@
         </div>
         <p id="gfx-hint" class="hint"></p>
       </div>
+      <div class="field" id="fs-field">
+        <span>Tela cheia</span>
+        <div class="fs-row">
+          <button type="button" class="btn small" data-fs="text">Tela cheia</button>
+          <label class="check"><input type="checkbox" id="fs-auto"> Entrar em tela cheia ao começar uma partida</label>
+        </div>
+        <p id="fs-hint" class="hint"></p>
+      </div>
       <label class="field">
         <span>Volume: <b id="vol-val"></b></span>
         <input id="volume" type="range" min="0" max="1" step="0.05">
@@ -281,6 +297,7 @@
         <li><b>Banda contra banda:</b> duas bandas de 2, 3 ou 4 pessoas. Cada um da banda toca um instrumento diferente, e vence a banda que somar mais pontos. Quando um colega erra, o instrumento dele some do som da banda.</li>
         <li><b>Modo Batalha:</b> o Poder Vilão também dispara um ataque em quem está na frente (na banda contra banda, em quem lidera a banda rival): 🌫️ Névoa, 💥 Tremor, ⚡ Turbo ou 🪞 Espelho. Quem zerar a plateia é eliminado.</li>
         <li><b>Celular/tablet:</b> toque na parte de baixo da pista, em cima de cada cor. O botão ⚡ ativa o Poder Vilão.</li>
+        <li><b>Tela cheia:</b> use o botão no canto do menu, o da pausa ou as configurações (lá dá para entrar sozinho ao começar cada partida). No iPhone, adicione o jogo à Tela de Início pelo botão Compartilhar.</li>
         <li><b>Som fora de sincronia?</b> Use “Calibrar automaticamente” nas configurações (fones Bluetooth costumam atrasar).</li>
       </ul>
       <div class="modal-actions"><button class="btn primary" data-close>Bora tocar</button></div>

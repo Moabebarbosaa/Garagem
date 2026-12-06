@@ -1,7 +1,7 @@
 {
-  "name": "guitar-villain",
+  "name": "band-hero",
   "version": "1.0.0",
-  "description": "Guitar Villain — jogo de ritmo no navegador, estilo Guitar Hero, com multiplayer online para 2 ou mais pessoas.",
+  "description": "Band Hero — jogo de ritmo no navegador, estilo Guitar Hero, com multiplayer online para 2 ou mais pessoas.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

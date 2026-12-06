@@ -1,4 +1,5 @@
-// Guitar Villain — configurações salvas no navegador.
+// Band Hero — configurações salvas no navegador.
+// as chaves guardam o nome antigo do jogo (Guitar Villain) para ninguém perder configurações e recordes
 const KEY = 'guitar-villain-settings';
 
 export const KEY_PRESETS = {
@@ -20,6 +21,7 @@ export const DEFAULTS = {
   difficulty: 'medium',
   instrument: 'full',
   graphics: 'high', // 'high' = pista e palco em 3D (Three.js); 'light' = desenho 2D, para aparelhos fracos
+  fullscreenAuto: false, // entra em tela cheia sozinho ao começar uma partida
 };
 
 export function loadSettings() {

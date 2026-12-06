@@ -1,4 +1,4 @@
-// Guitar Villain — motor de áudio. As músicas da casa são sintetizadas ao vivo com Web Audio;
+// Band Hero — motor de áudio. As músicas da casa são sintetizadas ao vivo com Web Audio;
 // as enviadas tocam a partir dos áudios decodificados (um MP3 só ou uma faixa por instrumento).
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
 // Músicas com faixas separadas: o instrumento de quem está jogando fica bem mais alto que os outros

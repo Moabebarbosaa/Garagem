@@ -1,4 +1,4 @@
-// Guitar Villain — análise de áudio em JavaScript puro (sem bibliotecas).
+// Band Hero — análise de áudio em JavaScript puro (sem bibliotecas).
 //
 // Recebe o áudio de um MP3 já decodificado (mono, 22 050 Hz) e devolve batidas, BPM e as notas
 // no mesmo formato de song.lead das músicas geradas, para o chart.js montar as dificuldades.

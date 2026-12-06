@@ -1,4 +1,4 @@
-// Guitar Villain — o que o jogo usa do Three.js, empacotado num arquivo só (public/vendor/three-<versão>.min.js).
+// Band Hero — o que o jogo usa do Three.js, empacotado num arquivo só (public/vendor/three-<versão>.min.js).
 // O projeto não tem empacotador; este arquivo existe só para gerar o pacote. Para atualizar o Three.js:
 //   npm i --no-save three@<versão> esbuild
 //   npx esbuild tools/three-vendor.js --bundle --format=esm --minify --legal-comments=inline --outfile=public/vendor/three-<versão>.min.js

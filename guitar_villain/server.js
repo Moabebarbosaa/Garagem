@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Guitar Villain — servidor
+ * Band Hero — servidor
  * Serve os arquivos do jogo (pasta public/) e cuida do multiplayer via WebSocket (/ws):
  * salas com código (todos contra todos ou banda contra banda), sincronização de relógio,
  * início simultâneo, placar ao vivo, ataques do Modo Batalha e resultado final.
@@ -90,6 +90,7 @@ const ADMIN = (() => {
   return { senha: crypto.randomBytes(4).toString('hex'), origem: null };
 })();
 // o navegador do admin guarda este token (e não a senha); trocar a senha invalida o token
+// (o texto 'guitar-villain-admin' vem do nome antigo do jogo; trocar desconectaria quem já está logado)
 const ADMIN_TOKEN = crypto.createHmac('sha256', ADMIN.senha).update('guitar-villain-admin').digest('hex');
 const loginFails = new Map(); // ip → { n, until }
 
@@ -1141,7 +1142,7 @@ server.on('error', (err) => {
 
 server.on('listening', () => {
   const lan = lanAddresses();
-  console.log('\n🎸 Guitar Villain no ar!\n');
+  console.log('\n🎸 Band Hero no ar!\n');
   console.log(`   Neste computador:  http://localhost:${currentPort}`);
   if (lan.length) {
     lan.forEach((ip, i) => console.log(`   Na rede local:     http://${ip}:${currentPort}${i === 0 ? '   ← mande este para quem está no mesmo Wi-Fi' : ''}`));

@@ -1,4 +1,4 @@
-// Guitar Villain — partida: entrada, julgamento das notas, pontuação, Poder Vilão, ataques e desenho da tela.
+// Band Hero — partida: entrada, julgamento das notas, pontuação, Poder Vilão, ataques e desenho da tela.
 import { LANE_COLORS, BOTTOM_D, makeView, drawHighway, laneX, project, rgba, shade, glowSprite, beatPulse } from './highway.js';
 import { DIFFS, PART_LABEL, partsOf } from './chart.js';
 

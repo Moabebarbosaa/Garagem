@@ -1,4 +1,4 @@
-// Guitar Villain — as músicas do jogo. Só existem as enviadas pelo admin (library.js):
+// Band Hero — as músicas do jogo. Só existem as enviadas pelo admin (library.js):
 // o jogo não vem com músicas próprias.
 import { isUpload, uploadedSong } from './library.js';
 

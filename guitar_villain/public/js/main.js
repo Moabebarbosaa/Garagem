@@ -1,4 +1,4 @@
-// Guitar Villain — menu principal, carreira, treino, salas online (todos contra todos e banda contra banda) e fluxo do jogo.
+// Band Hero — menu principal, carreira, treino, salas online (todos contra todos e banda contra banda) e fluxo do jogo.
 import { AudioEngine } from './audio.js';
 import { Net } from './net.js';
 import { getSong, formatTime, STYLE_LABEL } from './music.js';
@@ -94,6 +94,71 @@ function toast(msg, ms = 2800) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
+
+// ================================================================ tela cheia
+// Fullscreen API (no Safari antigo e no iPad, com prefixo webkit). No iPhone o navegador não deixa uma página
+// ocupar a tela toda: lá o jeito é adicionar o jogo à Tela de Início (o manifest faz ele abrir em tela cheia).
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+const fsSupported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+const fsInstalled = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone === true;
+const FS_HINT_IOS = 'No iPhone, toque em Compartilhar e depois em “Adicionar à Tela de Início”. Aberto por lá, o jogo ocupa a tela toda.';
+let fsPausedAt = -1e9;
+
+function enterFullscreen() {
+  const el = document.documentElement;
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req || fsElement()) return Promise.resolve(!!fsElement());
+  try {
+    return Promise.resolve(req.call(el, { navigationUI: 'hide' })).then(() => true, () => false);
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+function exitFullscreen() {
+  const exit = document.exitFullscreen || document.webkitExitFullscreen;
+  try {
+    Promise.resolve(exit?.call(document)).catch(() => {});
+  } catch {
+    /* já tinha saído */
+  }
+}
+function toggleFullscreen() {
+  if (fsElement()) return exitFullscreen();
+  if (!fsSupported) return toast(FS_HINT_IOS, 7000);
+  enterFullscreen().then((ok) => ok || toast('O navegador não deixou abrir a tela cheia. Tente a tecla F11.'));
+}
+/** Opção "entrar em tela cheia ao começar uma partida". O navegador só deixa logo depois de um clique ou toque. */
+function autoFullscreen() {
+  if (settings.fullscreenAuto && fsSupported && !fsInstalled) enterFullscreen();
+}
+function renderFs() {
+  const on = !!fsElement();
+  document.body.classList.toggle('is-fullscreen', on);
+  const label = on ? 'Sair da tela cheia' : 'Tela cheia';
+  $$('[data-fs]').forEach((b) => {
+    // aberto pela tela de início, o jogo já ocupa tudo; no iPhone só o botão do menu fica (ele explica o caminho)
+    b.classList.toggle('hidden', fsInstalled || (!fsSupported && b.dataset.fs !== 'icon'));
+    if (b.dataset.fs === 'icon') {
+      b.setAttribute('aria-label', label);
+      b.title = label;
+    } else b.textContent = label;
+  });
+}
+$$('[data-fs]').forEach((b) => b.addEventListener('click', toggleFullscreen));
+for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) {
+  document.addEventListener(ev, () => {
+    renderFs();
+    // O Esc tira da tela cheia e o navegador nem sempre repassa a tecla para a página. No Treino e na
+    // Carreira, sair da tela cheia no meio da música pausa, como o Esc faria.
+    const g = app.game;
+    const solo = app.mode === 'solo' || app.mode === 'career';
+    if (!fsElement() && solo && g && !g.paused && !g.finished && currentScreen() === 'screen-game' && $('#pause').classList.contains('hidden')) {
+      togglePause();
+      fsPausedAt = performance.now();
+    }
+  });
+}
+renderFs();
 
 // Aberto como localhost? Descobre o endereço da rede local para os convites.
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]', '::1'];
@@ -371,7 +436,7 @@ function renderOnline(m = presence.last) {
     el.classList.toggle('hidden', !on);
     if (!on) return;
     el.innerHTML = `<i class="live-dot"></i><span>${m.online <= 1 ? 'Só você online agora' : `<b>${m.online}</b> online`}</span>`;
-    el.title = 'Pessoas com o Guitar Villain aberto agora.';
+    el.title = 'Pessoas com o Band Hero aberto agora.';
   });
 }
 
@@ -761,12 +826,14 @@ $('#battle-toggle').onchange = (e) => net.send('setBattle', { on: e.target.check
 
 $('#btn-ready').onclick = () => {
   const me = myPlayer();
+  if (!me?.ready) autoFullscreen();
   net.send('ready', { ready: !me?.ready });
 };
 
 $('#btn-start').onclick = () => {
   const song = getSong(currentSel());
   if (!song || song.pending) return;
+  autoFullscreen();
   if (app.mode === 'online') net.send('start', { duration: song.duration });
   else startSolo();
 };
@@ -1018,7 +1085,7 @@ function load3D() {
         return stage3d;
       })
       .catch((err) => {
-        console.warn('Guitar Villain: não deu para carregar o modo 3D', err);
+        console.warn('Band Hero: não deu para carregar o modo 3D', err);
         stage3dFailed = true;
         return null;
       })
@@ -1035,6 +1102,7 @@ setTimeout(load3D, 800);
 // ================================================================ partida
 function launchGame({ song, chart, part, mode, opponents, battle, bands = null, allowNoFail = true, startCtx }) {
   stopPreview();
+  autoFullscreen();
   app.game?.destroy();
   show('screen-game');
   $('#pause').classList.add('hidden');
@@ -1118,7 +1186,11 @@ function togglePause() {
   const g = app.game;
   if (!g || g.finished) return;
   const ov = $('#pause');
-  if (!ov.classList.contains('hidden')) return resumeGame();
+  if (!ov.classList.contains('hidden')) {
+    // o mesmo Esc que tirou da tela cheia (e já pausou) não pode despausar logo em seguida
+    if (performance.now() - fsPausedAt < 600) return;
+    return resumeGame();
+  }
   const solo = app.mode === 'solo' || app.mode === 'career';
   if (solo) g.pause();
   $('#pause-title').textContent = solo ? 'Pausado' : 'Sair da partida?';
@@ -1337,6 +1409,10 @@ function renderSettings() {
   $('#nofail').checked = !!settings.noFail;
   const gfx = settings.graphics === 'light' ? 'light' : 'high';
   $$('#graphics button').forEach((b) => b.classList.toggle('sel', b.dataset.gfx === gfx));
+  $('#fs-field').classList.toggle('hidden', fsInstalled);
+  $('#fs-field .fs-row').classList.toggle('hidden', !fsSupported);
+  $('#fs-auto').checked = !!settings.fullscreenAuto;
+  $('#fs-hint').textContent = fsSupported ? 'Para sair, aperte Esc. No Treino e na Carreira a música pausa.' : FS_HINT_IOS;
   $('#gfx-hint').textContent =
     gfx === 'high' && stage3dFailed ? 'Este aparelho não conseguiu abrir o modo 3D, então o jogo usa o Leve.' : gfx === 'high' && stage3dLoading ? 'Carregando o modo 3D…' : '';
 }
@@ -1434,12 +1510,16 @@ $$('#graphics button').forEach((b) =>
     renderSettings();
   }),
 );
+$('#fs-auto').onchange = (e) => {
+  settings.fullscreenAuto = e.target.checked;
+  saveSettings(settings);
+};
 $('#nofail').onchange = (e) => {
   settings.noFail = e.target.checked;
   saveSettings(settings);
 };
 $('#btn-reset-settings').onclick = () => {
-  Object.assign(settings, { keys: [...DEFAULTS.keys], powerKey: DEFAULTS.powerKey, offset: 0, speed: 1, volume: 0.8, noFail: false, graphics: DEFAULTS.graphics });
+  Object.assign(settings, { keys: [...DEFAULTS.keys], powerKey: DEFAULTS.powerKey, offset: 0, speed: 1, volume: 0.8, noFail: false, graphics: DEFAULTS.graphics, fullscreenAuto: false });
   load3D();
   audio.setVolume(settings.volume);
   saveSettings(settings);

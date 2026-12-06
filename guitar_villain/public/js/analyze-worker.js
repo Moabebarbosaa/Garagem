@@ -1,4 +1,4 @@
-// Guitar Villain — roda a análise de áudio fora da tela principal, para o jogo não travar.
+// Band Hero — roda a análise de áudio fora da tela principal, para o jogo não travar.
 // As mensagens são os comandos de runCommand (analyze-core.js), cada uma com um id para a resposta.
 import { runCommand } from './analyze-core.js';
 

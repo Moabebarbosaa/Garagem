@@ -1,4 +1,4 @@
-// Guitar Villain — desenho da pista em 3D (usada tanto na sua pista quanto nas mini-pistas dos rivais).
+// Band Hero — desenho da pista em 3D (usada tanto na sua pista quanto nas mini-pistas dos rivais).
 // A pista é um tabuleiro com espessura e trilhos metálicos, as notas são discos com lateral e brilho, e os botões
 // afundam quando você aperta. O que não muda de um quadro para outro (tabuleiro, sprites) é desenhado uma vez só.
 export const LANE_COLORS = ['#22d65e', '#ff3348', '#ffd21f', '#2b8cff', '#ff8a1c'];

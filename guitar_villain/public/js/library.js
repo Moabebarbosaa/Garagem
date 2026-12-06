@@ -1,4 +1,4 @@
-// Guitar Villain — músicas enviadas pelo admin: análise no navegador, envio ao servidor e carregamento.
+// Band Hero — músicas enviadas pelo admin: análise no navegador, envio ao servidor e carregamento.
 //
 // O admin envia um MP3 único (a música inteira) ou as faixas separadas por instrumento (do Moises, por
 // exemplo). O navegador dele analisa cada faixa (analyze-core.js, num Web Worker) e manda os áudios junto

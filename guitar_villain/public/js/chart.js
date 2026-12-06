@@ -1,4 +1,4 @@
-// Guitar Villain — transforma a melodia da guitarra em notas jogáveis para cada dificuldade.
+// Band Hero — transforma a melodia da guitarra em notas jogáveis para cada dificuldade.
 export const DIFFS = {
   easy: { label: 'Fácil', lanes: 3, gap: 4, gapS: 0.34, chords: false },
   medium: { label: 'Médio', lanes: 4, gap: 3, gapS: 0.2, chords: false },

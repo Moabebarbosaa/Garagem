@@ -1,11 +1,11 @@
-// Guitar Villain — Modo Carreira, no estilo do Guitar Hero 3.
+// Band Hero — Modo Carreira, no estilo do Guitar Hero 3.
 //
 // O admin monta a carreira no painel (/admin): etapas em ordem, cada uma com um nome, um local, algumas
 // músicas e, se quiser, um bis. Passar nas músicas exigidas libera o bis; passar no bis (ou nas músicas
 // exigidas, se a etapa não tiver bis) abre a próxima etapa. A configuração vem do servidor; o progresso
 // de cada jogador fica no navegador dele, separado por dificuldade.
 
-const PROGRESS_KEY = 'guitar-villain-career';
+const PROGRESS_KEY = 'guitar-villain-career'; // nome antigo do jogo: mantido para não perder o progresso salvo
 
 let config = null;
 let state = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
