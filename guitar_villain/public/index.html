@@ -175,6 +175,7 @@
 
   <!-- JOGO -->
   <section id="screen-game" class="screen">
+    <canvas id="game3d" aria-hidden="true"></canvas>
     <canvas id="game"></canvas>
     <button id="touch-power" class="touch-power" aria-label="Ativar Poder Vilão">⚡</button>
     <div id="pause" class="overlay hidden">
@@ -233,6 +234,14 @@
         <span>Velocidade das notas: <b id="speed-val"></b></span>
         <input id="speed" type="range" min="0.6" max="2" step="0.1">
       </label>
+      <div class="field">
+        <span>Gráficos</span>
+        <div id="graphics" class="seg seg2">
+          <button type="button" data-gfx="high">Alto<small>pista e palco em 3D</small></button>
+          <button type="button" data-gfx="light">Leve<small>para aparelhos mais fracos</small></button>
+        </div>
+        <p id="gfx-hint" class="hint"></p>
+      </div>
       <label class="field">
         <span>Volume: <b id="vol-val"></b></span>
         <input id="volume" type="range" min="0" max="1" step="0.05">

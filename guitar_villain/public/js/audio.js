@@ -1,10 +1,11 @@
 // Guitar Villain — motor de áudio. As músicas da casa são sintetizadas ao vivo com Web Audio;
 // as enviadas tocam a partir dos áudios decodificados (um MP3 só ou uma faixa por instrumento).
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
-// Músicas com faixas separadas: o instrumento de quem está jogando fica um pouco mais alto que os outros
-// (≈ +2 dB nele e −2 dB nas outras faixas, uns 4 dB de diferença), para ouvir melhor o que você toca.
-const FOCUS_MINE = 1.25;
-const FOCUS_OTHERS = 0.8;
+// Músicas com faixas separadas: o instrumento de quem está jogando fica bem mais alto que os outros
+// (≈ +4 dB nele e −4,4 dB nas outras faixas, uns 8,5 dB de diferença), para ouvir bem o que você toca.
+// O compressor da saída (em _build) segura os picos, então o reforço não distorce.
+const FOCUS_MINE = 1.6;
+const FOCUS_OTHERS = 0.6;
 
 // iPhone/iPad: por padrão o Safari trata o Web Audio como som "ambiente", que some com o celular no
 // silencioso (a chave do lado ou o botão de Ação). "playback" avisa que é música, como num app de música:

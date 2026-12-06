@@ -1001,6 +1001,37 @@ async function startCareerSong(tierId, songId) {
   }
 }
 
+// ================================================================ gráficos 3D
+// Gráficos: Alto = pista e palco em 3D (Three.js, num arquivo à parte, carregado em segundo plano); Leve = desenho 2D.
+// Se o aparelho não tiver WebGL 2 ou o arquivo não carregar, o jogo segue no Leve.
+let stage3d = null;
+let stage3dLoading = null;
+let stage3dFailed = false;
+function load3D() {
+  if (settings.graphics === 'light' || stage3d || stage3dFailed) return Promise.resolve(stage3d);
+  if (!stage3dLoading) {
+    stage3dLoading = import('./stage3d.js')
+      .then((m) => {
+        stage3d = m.createStage3D($('#game3d'));
+        if (stage3d) stage3d.warmup();
+        else stage3dFailed = true;
+        return stage3d;
+      })
+      .catch((err) => {
+        console.warn('Guitar Villain: não deu para carregar o modo 3D', err);
+        stage3dFailed = true;
+        return null;
+      })
+      .finally(() => {
+        stage3dLoading = null;
+        if (!$('#modal-settings').classList.contains('hidden')) renderSettings();
+      });
+  }
+  return stage3dLoading;
+}
+// carrega depois que o menu já apareceu
+setTimeout(load3D, 800);
+
 // ================================================================ partida
 function launchGame({ song, chart, part, mode, opponents, battle, bands = null, allowNoFail = true, startCtx }) {
   stopPreview();
@@ -1023,11 +1054,18 @@ function launchGame({ song, chart, part, mode, opponents, battle, bands = null, 
     net,
     onFinish: (stats) => onGameFinish(stats, song),
     onEscape: () => togglePause(),
+    stage3d: settings.graphics !== 'light' ? stage3d : null,
   });
   const ap = new URLSearchParams(location.search).get('autoplay');
   if (ap) g.autoplay = Math.min(1, parseFloat(ap) || 1);
   app.game = g;
   g.start(startCtx);
+  // o 3D ainda estava carregando: entra assim que ficar pronto
+  if (!g.stage3d && settings.graphics !== 'light' && !stage3dFailed) {
+    load3D().then((s) => {
+      if (s && app.game === g) g.useStage3D(s);
+    });
+  }
 }
 
 function startSolo() {
@@ -1297,6 +1335,10 @@ function renderSettings() {
   $('#offset').value = settings.offset;
   $('#offset-val').textContent = `${settings.offset > 0 ? '+' : ''}${settings.offset} ms`;
   $('#nofail').checked = !!settings.noFail;
+  const gfx = settings.graphics === 'light' ? 'light' : 'high';
+  $$('#graphics button').forEach((b) => b.classList.toggle('sel', b.dataset.gfx === gfx));
+  $('#gfx-hint').textContent =
+    gfx === 'high' && stage3dFailed ? 'Este aparelho não conseguiu abrir o modo 3D, então o jogo usa o Leve.' : gfx === 'high' && stage3dLoading ? 'Carregando o modo 3D…' : '';
 }
 
 function openModal(id) {
@@ -1384,12 +1426,21 @@ $('#offset').oninput = (e) => {
   saveSettings(settings);
   renderSettings();
 };
+$$('#graphics button').forEach((b) =>
+  b.addEventListener('click', () => {
+    settings.graphics = b.dataset.gfx;
+    saveSettings(settings);
+    if (settings.graphics === 'high') load3D();
+    renderSettings();
+  }),
+);
 $('#nofail').onchange = (e) => {
   settings.noFail = e.target.checked;
   saveSettings(settings);
 };
 $('#btn-reset-settings').onclick = () => {
-  Object.assign(settings, { keys: [...DEFAULTS.keys], powerKey: DEFAULTS.powerKey, offset: 0, speed: 1, volume: 0.8, noFail: false });
+  Object.assign(settings, { keys: [...DEFAULTS.keys], powerKey: DEFAULTS.powerKey, offset: 0, speed: 1, volume: 0.8, noFail: false, graphics: DEFAULTS.graphics });
+  load3D();
   audio.setVolume(settings.volume);
   saveSettings(settings);
   renderSettings();

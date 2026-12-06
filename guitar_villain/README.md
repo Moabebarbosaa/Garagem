@@ -49,6 +49,8 @@ Depois é só: **Multiplayer** → **Criar sala aberta** (ou **Criar sala de ban
 - **Poder Vilão:** as notas brancas com brilho roxo formam frases. Acerte a frase inteira e ganhe 25% de poder. Com 50% ou mais, aperte `Espaço` para dobrar os pontos (até x8).
 - **Plateia:** o medidor cai quando você erra. No treino, se zerar, você é vaiado para fora do palco. Isso pode ser desligado nas configurações.
 - **Celular/tablet:** toque nas cores na parte de baixo da pista. O botão ⚡ ativa o Poder Vilão. Durante a partida o navegador não seleciona texto nem abre menu quando você segura o dedo numa nota longa. No iPhone e no iPad a música toca mesmo com o aparelho no modo silencioso, como num app de música (isso pausa a música de outros apps enquanto o jogo toca).
+- **Gráficos:** em **Configurações → Gráficos**, *Alto* (o padrão) desenha a pista e o show em 3D de verdade, com brilho (bloom), luzes e reflexos; *Leve* usa o desenho 2D, mais rápido em aparelhos fracos. Se o aparelho não tiver WebGL 2, o jogo usa o Leve sozinho, e se o 3D ficar lento ele baixa a resolução aos poucos.
+- **O show:** atrás da pista tem um palco com a banda inteira (vocal, guitarra, baixo, teclado e bateria) tocando no ritmo da música e a plateia lotando a pista, do palco até a frente da tela. O músico do instrumento que você escolheu fica sob um canhão de luz e para de tocar quando você erra (na pista Geral, é o do trecho atual). A plateia pula mais quando o medidor está alto, e o Poder Vilão solta faíscas no palco. No modo Leve a banda aparece em silhueta.
 - **Quem está online:** o menu principal e a tela do Multiplayer mostram quantas pessoas estão com o jogo aberto agora. Duas abas no mesmo aparelho contam como uma pessoa. Uma aba escondida há mais de 1 minuto deixa de contar (a não ser que esteja numa sala). `/api/online` também informa quantas estão no meio de uma música.
 
 ### Dificuldades
@@ -144,7 +146,7 @@ O volume é medido entre 250 Hz e 5 kHz, que é o que o ouvido percebe como "mai
 ### Jogando
 
 - Quando a música escolhida tem mais de uma pista, aparece **Seu instrumento** na sala, só com as que ela tem (Geral primeiro). Cada jogador escolhe a sua; dois podem escolher a mesma para disputar. O jogo lembra a sua preferência.
-- Todas as faixas tocam juntas, e **o seu instrumento fica um pouco mais alto** que os outros (uns 4 dB), para você se ouvir melhor. Na pista Geral e num MP3 único o volume fica igual para tudo.
+- Todas as faixas tocam juntas, e **o seu instrumento fica bem mais alto** que os outros (uns 8,5 dB), para você se ouvir bem. Na pista Geral e num MP3 único o volume fica igual para tudo.
 - **Se você errar, some só o seu instrumento.** Num MP3 único não existe a faixa separada, então a música inteira fica abafada até você acertar de novo.
 - **Bateria:** cada cor é uma peça, do grave ao agudo: verde bumbo, vermelho caixa, amarelo chimbal, azul tons, laranja pratos. Com menos cores, as peças parecidas dividem a mesma (no Médio, chimbal e pratos ficam no amarelo; no Fácil, os tons vão para a caixa).
 - Quem entra numa sala baixa as faixas da música escolhida, e só consegue clicar em **Estou pronto!** depois que elas chegam.
@@ -199,8 +201,16 @@ public/
   js/chart.js        transforma as notas em pistas jogáveis por dificuldade e instrumento (inclusive bateria)
   js/audio.js        sintetizador (Web Audio), agendador da música e reprodução dos MP3
   js/game.js         partida: entrada, julgamento, pontuação, Poder Vilão, ataques e HUD
-  js/highway.js      desenho da pista em perspectiva (sua e dos rivais)
+  js/highway.js      desenho da pista em perspectiva, em 2D (modo Leve e mini-pistas dos rivais)
+  js/stage3d.js      pista e palco em 3D com Three.js e bloom (Gráficos: Alto); a câmera reproduz a vista 2D,
+                     então o placar, as partículas e o toque continuam alinhados com a pista
+  js/venue3d.js      o show no fundo do modo 3D: palco, banda (vocal, guitarra, baixo, teclado e bateria),
+                     plateia lotando a pista, fumaça e faíscas no Poder Vilão
+  vendor/three-0.187.0.min.js  só as partes do Three.js que o jogo usa, num arquivo (gerado de tools/three-vendor.js)
   js/settings.js     configurações e recordes salvos no navegador
+tools/three-vendor.js  lista do que o jogo usa do Three.js; o comentário no topo diz como gerar o arquivo de public/vendor
 ```
+
+O servidor manda os arquivos de `public/vendor` comprimidos e com cache de um ano (a versão está no nome do arquivo).
 
 Para testar sem tocar, abra com `?autoplay=0.9` na URL: o jogo acerta cerca de 90% das notas sozinho.

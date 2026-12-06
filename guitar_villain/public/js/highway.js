@@ -2,7 +2,8 @@
 // A pista é um tabuleiro com espessura e trilhos metálicos, as notas são discos com lateral e brilho, e os botões
 // afundam quando você aperta. O que não muda de um quadro para outro (tabuleiro, sprites) é desenhado uma vez só.
 export const LANE_COLORS = ['#22d65e', '#ff3348', '#ffd21f', '#2b8cff', '#ff8a1c'];
-export const BOTTOM_D = -0.05;
+// até onde a pista vai abaixo da linha de acerto (fração do comprimento; com a pista mais funda, um pouco menos)
+export const BOTTOM_D = -0.035;
 
 function firstAtOrAfter(arr, v) {
   let lo = 0;
@@ -564,7 +565,7 @@ export function drawHighway(c, v, o) {
     for (let l = 0; l < L; l++) {
       const age = now - (o.flash?.[l] || -1e9);
       const lit = o.pressed[l] ? 0.16 : 0;
-      const k = Math.max(lit, age < 260 ? 0.34 * (1 - age / 260) : 0);
+      const k = Math.max(lit, age < 260 ? 0.18 * (1 - age / 260) : 0);
       if (k <= 0.01) continue;
       const li = o.mirror ? L - 1 - l : l;
       const f0 = li / L - 0.5;
@@ -797,9 +798,9 @@ export function drawHighway(c, v, o) {
       if (o.holding[l] < 0) continue;
       const x = laneX(v, l, 1, o.mirror);
       const fl = 0.75 + 0.25 * Math.sin(now * 0.04 + l);
-      c.globalAlpha = 0.7 * fl;
+      c.globalAlpha = 0.4 * fl;
       c.drawImage(glowSprite(LANE_COLORS[l]), x - r * 1.6, sy - r * 1.3, r * 3.2, r * 2.2);
-      c.globalAlpha = 0.55 * fl;
+      c.globalAlpha = 0.25 * fl;
       c.drawImage(glowSprite('#ffffff'), x - r * 0.6, sy - r * 0.45, r * 1.2, r * 0.8);
     }
     c.globalAlpha = 1;
@@ -817,11 +818,11 @@ export function drawHighway(c, v, o) {
       const x = laneX(v, l, 1, o.mirror);
       const col = LANE_COLORS[l];
       if (!mini) {
-        const bh = (v.strikeY - v.topY) * (0.28 + 0.12 * k);
-        const bw = v.laneW * (0.32 + 0.2 * k);
+        const bh = (v.strikeY - v.topY) * (0.16 + 0.08 * k);
+        const bw = v.laneW * (0.28 + 0.12 * k);
         const bg = c.createLinearGradient(0, sy, 0, sy - bh);
-        bg.addColorStop(0, rgba(col, 0.6 * k));
-        bg.addColorStop(0.25, rgba(col, 0.28 * k));
+        bg.addColorStop(0, rgba(col, 0.28 * k));
+        bg.addColorStop(0.25, rgba(col, 0.12 * k));
         bg.addColorStop(1, rgba(col, 0));
         c.fillStyle = bg;
         c.beginPath();
@@ -832,16 +833,16 @@ export function drawHighway(c, v, o) {
         c.closePath();
         c.fill();
         const rr = r * (1 + (1 - k) * 1.1);
-        c.strokeStyle = rgba(col, 0.8 * k);
-        c.lineWidth = 3 * k + 0.5;
+        c.strokeStyle = rgba(col, 0.45 * k);
+        c.lineWidth = 2 * k + 0.5;
         c.beginPath();
         c.ellipse(x, sy, rr, rr * 0.55, 0, 0, Math.PI * 2);
         c.stroke();
       }
-      c.globalAlpha = k;
-      c.drawImage(glowSprite(col), x - r * 1.7, sy - r * 1.1, r * 3.4, r * 2.2);
-      c.globalAlpha = 0.85 * k;
-      c.drawImage(glowSprite('#ffffff'), x - r * 0.8, sy - r * 0.5, r * 1.6, r);
+      c.globalAlpha = 0.45 * k;
+      c.drawImage(glowSprite(col), x - r * 1.4, sy - r * 0.9, r * 2.8, r * 1.8);
+      c.globalAlpha = 0.35 * k;
+      c.drawImage(glowSprite('#ffffff'), x - r * 0.7, sy - r * 0.45, r * 1.4, r * 0.9);
       c.globalAlpha = 1;
     }
     c.globalCompositeOperation = 'source-over';

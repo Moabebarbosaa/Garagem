@@ -1,5 +1,5 @@
 // Guitar Villain — partida: entrada, julgamento das notas, pontuação, Poder Vilão, ataques e desenho da tela.
-import { LANE_COLORS, makeView, drawHighway, laneX, project, rgba, shade, glowSprite, beatPulse } from './highway.js';
+import { LANE_COLORS, BOTTOM_D, makeView, drawHighway, laneX, project, rgba, shade, glowSprite, beatPulse } from './highway.js';
 import { DIFFS, PART_LABEL, partsOf } from './chart.js';
 
 // ------------------------------------------------------------ peças de interface desenhadas no canvas
@@ -93,6 +93,13 @@ export const ATTACK_INFO = {
   turbo: { label: 'Turbo', icon: '⚡', desc: 'as notas descem mais rápido' },
   espelho: { label: 'Espelho', icon: '🪞', desc: 'as cores trocam de lado' },
 };
+// Profundidade da pista: quanto maior, mais "deitada" e comprida ela parece (braço da guitarra mais longo).
+// O tempo que a nota leva para atravessar a pista cresce na mesma proporção, para a velocidade perto da linha de
+// acerto (a que importa para ler as notas) continuar igual à de antes.
+const DEPTH = 3.5; // sua pista (original: 2,6)
+const DEPTH_NARROW = 3.2; // celular (original: 2,4)
+const DEPTH_MINI = 2.6; // mini-pistas dos rivais (original: 2,0)
+const lookFor = (K, oldK) => (1.7 * (1 + K)) / (1 + oldK);
 const MULT_COLORS = { 1: '#e5e7eb', 2: '#ff8a1c', 3: '#22d65e', 4: '#c084fc' };
 // banda contra banda: A = vermelha, B = azul
 export const BAND_COLORS = { A: '#ff3348', B: '#2b8cff' };
@@ -105,6 +112,7 @@ export class Game {
   constructor(opts) {
     Object.assign(this, opts);
     this.part = this.part || 'guitar';
+    this.stage3d = this.stage3d?.ok ? this.stage3d : null; // pista e palco em 3D (Gráficos: Alto), quando disponível
     this.bands = this.bands || null;
     this.multiPart = partsOf(this.song).length > 1; // mostra o instrumento no placar quando dá para escolher
     this.c = this.canvas.getContext('2d');
@@ -171,13 +179,30 @@ export class Game {
     this.canvas.addEventListener('pointerdown', this._onPointerDown);
     window.addEventListener('pointerup', this._onPointerUp);
     window.addEventListener('pointercancel', this._onPointerUp);
+    this.stage3d?.show(true);
     this.layout();
     this.running = true;
     this.raf = requestAnimationFrame(this._loop);
   }
 
+  /** Liga o 3D no meio da partida (quando ele termina de carregar depois que a música começou). */
+  useStage3D(s) {
+    if (!s?.ok || this.stage3d) return;
+    this.stage3d = s;
+    s.show(true);
+    if (this.running) this.layout();
+  }
+
+  /** O 3D parou (o navegador derrubou o WebGL): segue no modo Leve. */
+  drop3D() {
+    this.stage3d?.show(false);
+    this.stage3d = null;
+    this.buildStage();
+  }
+
   destroy() {
     this.running = false;
+    this.stage3d?.show(false);
     cancelAnimationFrame(this.raf);
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
@@ -226,7 +251,8 @@ export class Game {
     // perspectiva um pouco mais funda que a antiga e linha de acerto mais alta: sobra lugar para a espessura da pista
     const strikeY = H * (this.narrow ? 0.82 : 0.8);
     const topY = H * (this.narrow ? 0.2 : 0.08);
-    this.view = makeView(W / 2, topY, strikeY, width, L, this.narrow ? 2.4 : 2.6);
+    this.view = makeView(W / 2, topY, strikeY, width, L, this.narrow ? DEPTH_NARROW : DEPTH);
+    this.lookBase = this.narrow ? lookFor(DEPTH_NARROW, 2.4) : lookFor(DEPTH, 2.6);
     this.view.dpr = dpr;
 
     this.minis = [];
@@ -252,19 +278,21 @@ export class Game {
           const mw = Math.min(slotW * 0.82, 200) * (DIFFS[op.difficulty].lanes / 5);
           const cx = W / 2 + side * (width * 0.6 + 20 + (slot + 0.5) * slotW);
           const short = H < 760;
-          const view = makeView(cx, H * (short ? 0.25 : 0.27), H * (short ? 0.55 : 0.58), mw, op.chart.lanes, 2.0);
+          const view = makeView(cx, H * (short ? 0.25 : 0.27), H * (short ? 0.55 : 0.58), mw, op.chart.lanes, DEPTH_MINI);
+          view.look = lookFor(DEPTH_MINI, 2.0);
           view.dpr = dpr;
           this.minis.push({ op, side, slotW, view });
         });
       }
     }
     this.buildStage();
+    this.stage3d?.fit({ W, H, dpr, view: this.view, horizon: this.stageHY });
   }
 
-  /** Partes do palco que não mudam: parede, chão, caixas de som, treliça, vinhetas e a plateia. */
+  /** Partes do palco que não mudam: parede, chão, caixas de som, vinhetas e a plateia. */
   buildStage() {
     const { W, H, narrow } = this;
-    const hy = narrow ? H * 0.24 : H * 0.47;
+    const hy = narrow ? H * 0.3 : H * 0.43; // no celular, abaixo do placar
     this.stageHY = hy;
     const mk = (s) => {
       const cv = document.createElement('canvas');
@@ -274,9 +302,13 @@ export class Game {
       g.scale(s, s);
       return [cv, g];
     };
-    // fundo em 1x: só degradês e silhuetas, não precisa de mais resolução
+    // fundo em 1x: só degradês e silhuetas, não precisa de mais resolução (no modo 3D o palco é a cena 3D)
+    this.stage = null;
+    this.screenRect = null;
+    let gr;
+    if (!this.stage3d) {
     const [cv, g] = mk(Math.min(1, this.dpr));
-    let gr = g.createLinearGradient(0, 0, 0, hy);
+    gr = g.createLinearGradient(0, 0, 0, hy);
     gr.addColorStop(0, '#030107');
     gr.addColorStop(0.7, '#0e0619');
     gr.addColorStop(1, '#1b0b30');
@@ -336,22 +368,6 @@ export class Game {
       }
     }
 
-    // treliça de luzes no alto
-    const ty = H * 0.035;
-    g.strokeStyle = 'rgba(200,190,230,0.14)';
-    g.lineWidth = 1.5;
-    g.beginPath();
-    g.moveTo(0, ty - 5);
-    g.lineTo(W, ty - 5);
-    g.moveTo(0, ty + 5);
-    g.lineTo(W, ty + 5);
-    for (let x = 0; x < W; x += 20) {
-      g.moveTo(x, ty - 5);
-      g.lineTo(x + 10, ty + 5);
-      g.lineTo(x + 20, ty - 5);
-    }
-    g.stroke();
-
     // brilho do horizonte
     g.globalCompositeOperation = 'lighter';
     g.save();
@@ -368,6 +384,7 @@ export class Game {
     g.fillRect(0, hy - 0.5, W, 1);
     g.globalCompositeOperation = 'source-over';
     this.stage = cv;
+    }
 
     // vinhetas (escura sempre; vermelha quando a plateia está quase te vaiando)
     const [vc, vg] = mk(0.5);
@@ -385,19 +402,8 @@ export class Game {
     rg.fillRect(0, 0, W, H);
     this.redVignette = rc;
 
-    // plateia: silhuetas na frente do palco (só em telas largas)
-    this.crowd = [];
-    if (!narrow) {
-      let seed = 11;
-      const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-      for (const row of [0, 1]) {
-        const base = row ? H + 10 : H - H * 0.025;
-        const r0 = (row ? 15 : 10) * Math.min(1.2, H / 900);
-        for (let x = -20; x < W + 20; x += r0 * (2.4 + rnd() * 0.9)) {
-          this.crowd.push({ x, base, r: r0 * (0.85 + rnd() * 0.3), row, ph: rnd(), arms: rnd() < 0.45 ? (rnd() < 0.5 ? 1 : 2) : 0, thr: rnd(), side: rnd() < 0.5 ? -1 : 1 });
-        }
-      }
-    }
+    // modo Leve: palco com a banda dos lados da pista e plateia perto do palco
+    if (!this.stage3d) this.layoutShow2D(hy);
 
     // poeira no ar, em várias profundidades
     if (!this.dust) {
@@ -504,8 +510,9 @@ export class Game {
     this.score += POINTS[j] * this.multiplier();
     this.rock = Math.min(1, this.rock + (j === 'perfect' ? 0.02 : 0.015));
     this.audio.leadUnmute();
+    this.leadMuted = false;
     this.flash[n.lane] = performance.now();
-    this.burst(n.lane, j === 'perfect' ? 18 : 11);
+    this.burst(n.lane, j === 'perfect' ? 10 : 6);
     this.popup(JUDGE[j].text, JUDGE[j].color, 0.9);
     if (n.dur > 0) this.holding[n.lane] = i;
     if (n.pp >= 0 && !this.broken.has(n.pp)) {
@@ -543,6 +550,7 @@ export class Game {
   breakCombo() {
     if (this.combo >= 20) this.popup('COMBO PERDIDO', '#f87171', 1);
     this.combo = 0;
+    this.leadMuted = true;
     this.audio.leadMute(this.srcNear(this.now()));
     this.audio.clank();
   }
@@ -763,7 +771,7 @@ export class Game {
       const sp = 220 + Math.random() * 480;
       this.particles.push({
         x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0, max: 0.3 + Math.random() * 0.4,
-        color: Math.random() < 0.35 ? '#ffffff' : LANE_COLORS[lane], size: 1.5 + Math.random() * 2.5, glow: Math.random() < 0.3,
+        color: Math.random() < 0.25 ? '#ffffff' : LANE_COLORS[lane], size: 1.2 + Math.random() * 2, glow: Math.random() < 0.12,
       });
     }
   }
@@ -772,7 +780,7 @@ export class Game {
     const x = laneX(this.view, lane, 1, !!this.effects.espelho);
     this.particles.push({
       x: x + (Math.random() - 0.5) * 16, y: this.view.strikeY, vx: (Math.random() - 0.5) * 120, vy: -180 - Math.random() * 260,
-      life: 0, max: 0.32, color: LANE_COLORS[lane], size: 1.5 + Math.random() * 2, glow: Math.random() < 0.4,
+      life: 0, max: 0.32, color: LANE_COLORS[lane], size: 1.2 + Math.random() * 1.6, glow: Math.random() < 0.12,
     });
   }
 
@@ -799,17 +807,34 @@ export class Game {
     const now = performance.now();
     const v = this.view;
     c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.drawBackground(c, t, now, dt);
+    if (this.stage3d && !this.stage3d.ok) this.drop3D();
+    const s3 = this.stage3d;
 
-    let look = 1.7 / this.settings.speed;
+    let look = this.lookBase / this.settings.speed;
     if (this.effects.turbo) look *= 0.55;
+    const pk = this.powerFlashAt ? Math.max(0, 1 - (now - this.powerFlashAt) / 500) : 0;
+
+    if (s3) {
+      // modo 3D: palco e pista vêm da cena 3D; este canvas fica transparente, só com o que vai por cima
+      c.clearRect(0, 0, W, H);
+      const bp = this.beatPos(t);
+      s3.render({
+        t, look, notes: this.notes, states: this.states, beats: this.song.beats, beatDur: this.song.beatDur, beatPos: bp,
+        pressed: this.pressed, flash: this.flash, holding: this.holding, mirror: !!this.effects.espelho, fog: !!this.effects.nevoa,
+        power: this.powerActive, elim: this.eliminated, broken: this.broken, now, tremor: !!this.effects.tremor, kick: pk,
+        // para a banda no fundo: seu instrumento, se você está errando, a plateia e quando o Poder Vilão foi ativado
+        part: this.part, src: this.part === 'full' ? this.srcNear(t) : null, muted: this.leadMuted || this.eliminated, rock: this.rock,
+        powerAt: this.powerFlashAt || 0,
+      });
+      c.drawImage(this.vignette, 0, 0, W, H);
+    } else this.drawBackground(c, t, now, dt);
 
     // mini-pistas dos rivais
     for (const m of this.minis) {
       const op = m.op;
       c.globalAlpha = op.el ? 0.35 : 1;
       drawHighway(c, m.view, {
-        t, look: 1.7, chart: op.chart, states: op.states, beatDur: this.song.beatDur, beats: this.song.beats, flash: op.flash,
+        t, look: m.view.look, chart: op.chart, states: op.states, beatDur: this.song.beatDur, beats: this.song.beats, flash: op.flash,
         powerActive: op.pa, mini: true, now,
       });
       c.globalAlpha = 1;
@@ -817,7 +842,8 @@ export class Game {
     }
 
     // sua pista
-    const pk = this.powerFlashAt ? Math.max(0, 1 - (now - this.powerFlashAt) / 500) : 0;
+    if (s3) this.drawParticles(c, dt);
+    else {
     c.save();
     if (pk > 0) {
       // Poder Vilão: a câmera dá um tranco para a frente
@@ -839,7 +865,7 @@ export class Game {
     });
     this.drawParticles(c, dt);
     if (this.eliminated) {
-      const pb = project(v, -0.05);
+      const pb = project(v, BOTTOM_D);
       const pt = project(v, 1);
       c.fillStyle = 'rgba(110,0,24,0.5)';
       c.beginPath();
@@ -851,6 +877,7 @@ export class Game {
       c.fill();
     }
     c.restore();
+    }
 
     // clarão roxo do Poder Vilão
     if (pk > 0) {
@@ -945,48 +972,61 @@ export class Game {
     }
     c.restore();
 
-    // holofotes: fachos que balançam, mais fortes na batida, com a poça de luz no chão
-    const cols = pa ? ['#e879f9', '#a855f7', '#f0abfc', '#c026d3', '#e879f9', '#a855f7'] : ['#ff2e63', '#a855f7', '#ff2e63', '#7c3aed', '#f43f5e', '#a855f7'];
-    const ty = H * 0.035;
-    const yf = hy + depth * 0.55;
-    for (let k = 0; k < 6; k++) {
-      const x0 = (W * (k + 0.5)) / 6;
-      const ang = Math.sin(now * 0.00035 + k * 1.9) * 0.42;
-      const len = H * 1.15;
-      const x1 = x0 + Math.sin(ang) * len;
-      const y1 = ty + Math.cos(ang) * len;
-      const spread = W * 0.06;
-      const a = 0.06 + 0.1 * pulse + (pa ? 0.05 : 0);
-      const grad = c.createLinearGradient(x0, ty, x1, y1);
-      grad.addColorStop(0, rgba(cols[k], a));
-      grad.addColorStop(1, rgba(cols[k], 0));
+    // holofotes: refletores no chão do palco com fachos para cima, e fachos que descem de fora da tela,
+    // todos balançando e mais fortes na batida
+    const cols = pa ? ['#e879f9', '#a855f7', '#a855f7', '#e879f9', '#c026d3', '#f0abfc', '#c026d3'] : ['#ff2e63', '#a855f7', '#a855f7', '#ff2e63', '#7c3aed', '#f43f5e', '#7c3aed'];
+    const beam = (x0, y0, x1, y1, spread, col, a) => {
+      const grad = c.createLinearGradient(x0, y0, x1, y1);
+      grad.addColorStop(0, rgba(col, a));
+      grad.addColorStop(1, rgba(col, 0));
       c.fillStyle = grad;
-      c.beginPath();
-      c.moveTo(x0 - 5, ty);
-      c.lineTo(x1 - spread, y1);
-      c.lineTo(x1 + spread, y1);
-      c.lineTo(x0 + 5, ty);
-      c.closePath();
-      c.fill();
-      c.beginPath();
-      c.moveTo(x0 - 2, ty);
-      c.lineTo(x1 - spread * 0.3, y1);
-      c.lineTo(x1 + spread * 0.3, y1);
-      c.lineTo(x0 + 2, ty);
-      c.closePath();
-      c.fill();
-      const u = (yf - ty) / (y1 - ty);
+      for (const k of [1, 0.3]) {
+        c.beginPath();
+        c.moveTo(x0 - 4 * k, y0);
+        c.lineTo(x1 - spread * k, y1);
+        c.lineTo(x1 + spread * k, y1);
+        c.lineTo(x0 + 4 * k, y0);
+        c.closePath();
+        c.fill();
+      }
+    };
+    const fy = hy + depth * 0.04; // os refletores ficam no chão, logo à frente do fundo do palco
+    [0.12, 0.3, 0.7, 0.88].forEach((fx, k) => {
+      const x0 = W * fx;
+      const ang = Math.sin(now * 0.0004 + k * 1.7) * 0.45 + (fx - 0.5) * 0.6;
+      const len = H * 1.1;
+      beam(x0, fy, x0 + Math.sin(ang) * len, fy - Math.cos(ang) * len, W * 0.055, cols[k], 0.13 + 0.15 * pulse + (pa ? 0.05 : 0));
+      c.globalAlpha = 0.35 + 0.35 * pulse;
+      c.drawImage(glowSprite(cols[k]), x0 - 40, fy - 6, 80, 16);
+      c.globalAlpha = 0.95;
+      c.drawImage(glowSprite(cols[k]), x0 - 12, fy - 9, 24, 14);
+      c.drawImage(glowSprite('#ffffff'), x0 - 4, fy - 5, 8, 6);
+      c.globalAlpha = 1;
+    });
+    const yf = hy + depth * 0.55;
+    [0.08, 0.5, 0.92].forEach((fx, i) => {
+      const k = 4 + i;
+      const x0 = W * fx;
+      const y0 = -H * 0.12;
+      const ang = Math.sin(now * 0.00033 + k * 1.3) * 0.38 - (fx - 0.5) * 0.5;
+      const len = H * 1.25;
+      const x1 = x0 + Math.sin(ang) * len;
+      const y1 = y0 + Math.cos(ang) * len;
+      const spread = W * 0.06;
+      beam(x0, y0, x1, y1, spread, cols[k], 0.05 + 0.08 * pulse + (pa ? 0.04 : 0));
+      const u = (yf - y0) / (y1 - y0);
       if (u > 0 && u < 1.2) {
         const xf = x0 + (x1 - x0) * u;
         const pw = spread * 2.4 * u;
-        c.globalAlpha = 0.3 + 0.35 * pulse;
+        c.globalAlpha = 0.25 + 0.3 * pulse;
         c.drawImage(glowSprite(cols[k]), xf - pw, yf - pw * 0.2, pw * 2, pw * 0.4);
+        c.globalAlpha = 1;
       }
-      c.globalAlpha = 0.9;
-      c.drawImage(glowSprite(cols[k]), x0 - 18, ty - 11, 36, 22);
-      c.drawImage(glowSprite('#ffffff'), x0 - 5, ty - 3, 10, 6);
-      c.globalAlpha = 1;
-    }
+    });
+
+    c.globalCompositeOperation = 'source-over';
+    this.drawShow2D(c, t, now, pulse);
+    c.globalCompositeOperation = 'lighter';
 
     // poeira no ar: partículas perto (grandes, rápidas) e longe (pequenas, lentas)
     const d = dt || 0.016;
@@ -1008,50 +1048,250 @@ export class Game {
       c.fillRect(0, 0, W, H);
     }
     c.globalCompositeOperation = 'source-over';
-
-    this.drawCrowd(c, t, bp);
     c.drawImage(this.vignette, 0, 0, W, H);
   }
 
-  /** Plateia na frente do palco: pula na batida, e levanta os braços quando o medidor está alto. */
-  drawCrowd(c, t, bp) {
-    if (!this.crowd?.length) return;
-    const stopped = this.failed || this.eliminated || t < 0;
-    const e = stopped ? 0 : Math.max(0, Math.min(1, (this.rock - 0.25) / 0.6));
-    const rim = this.powerActive ? '#e879f9' : '#ff5c8a';
+  /** Modo Leve: onde ficam o palco, os músicos (dos lados da pista) e a plateia perto do palco. */
+  layoutShow2D(hy) {
+    const { W, H, narrow } = this;
+    const v = this.view;
+    const s = Math.max(1 / (1 + v.K), Math.min(1, (hy - v.horizonY) / (v.strikeY - v.horizonY)));
+    const clear = (((v.width * s) / 2) * 1.05 + v.laneW * 0.15 * s) / (W / 2);
+    const lo = Math.min(0.75, clear + 0.07);
+    const span = Math.max(0.2, 0.95 - lo);
+    const h = H * (narrow ? 0.1 : 0.155);
+    const at = (side, k) => W / 2 + side * (lo + k * span) * (W / 2);
+    const top = hy - H * 0.012;
+    this.show2d = {
+      top,
+      front: hy + H * 0.02,
+      band: [
+        { key: 'singer', x: at(-1, 0), y: top, h, ph: 0.1 },
+        { key: 'guitar', x: at(-1, 0.42), y: top, h, ph: 0.5 },
+        { key: 'keys', x: at(-1, 0.8), y: top - H * 0.02, h: h * 0.88, ph: 0.3 },
+        { key: 'bass', x: at(1, 0.12), y: top, h, ph: 0.7 },
+        { key: 'drums', x: at(1, 0.62), y: top - H * 0.022, h: h * 0.88, ph: 0.9 },
+      ],
+      rows: [],
+    };
+    // plateia: do palco até a beirada de baixo da tela, maior quanto mais perto (perspectiva)
+    let seed = 5;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    let y = hy + H * 0.028;
+    let r = h * 0.07;
+    const rMax = H * (narrow ? 0.03 : 0.034);
+    for (let k = 0; y < H + r * 2 && k < 16; k++) {
+      const row = { base: y, r, k, people: [] };
+      for (let x = -r * 2; x < W + r * 2; x += r * (2.1 + rnd() * 0.9)) row.people.push({ x, dy: (rnd() - 0.5) * r * 0.7, s: 0.85 + rnd() * 0.3, ph: rnd(), arms: rnd() < 0.3 });
+      this.show2d.rows.push(row);
+      y += r * 1.7;
+      r = Math.min(rMax, r * 1.16);
+    }
+  }
+
+  /** Modo Leve: palco com fita de LED, a banda em silhueta (com contraluz) tocando no ritmo e a plateia perto do palco. */
+  drawShow2D(c, t, now, pulse) {
+    const S = this.show2d;
+    if (!S) return;
+    const { W } = this;
+    const pa = this.powerActive;
+    const bp = this.beatPos(t);
+    const playing = t > 0;
+    const accent = pa ? '#e879f9' : '#ff2e63';
+    // palco: piso, frente escura e a fita de LED com luzes correndo
+    const g = c.createLinearGradient(0, S.top, 0, S.front);
+    g.addColorStop(0, '#1a0f27');
+    g.addColorStop(1, '#07040c');
+    c.fillStyle = g;
+    c.fillRect(0, S.top, W, S.front - S.top);
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    c.strokeStyle = rgba(accent, 0.55 + 0.4 * pulse);
+    c.lineWidth = 2;
+    c.setLineDash([5, 9]);
+    c.lineDashOffset = -now * 0.06;
+    c.beginPath();
+    c.moveTo(0, S.top + 1);
+    c.lineTo(W, S.top + 1);
+    c.stroke();
+    c.restore();
+
+    // banda
+    const beatFrac = bp - Math.floor(bp);
+    const nod = playing ? Math.pow(1 - beatFrac, 4) : 0;
+    const mine = this.part === 'full' ? ['guitar', 'bass', 'keys'].find((k) => k === this.srcNear(t)) || 'guitar' : this.part === 'vocals' ? 'singer' : this.part;
+    const rim = pa ? '#f0abfc' : '#ff6b9a';
+    for (const m of S.band) {
+      const stop = !playing || ((this.leadMuted || this.eliminated) && m.key === mine);
+      const u = m.h / 9.5;
+      const bob = stop ? 0 : nod;
+      // contraluz: a silhueta é desenhada em cor viva um pouco acima, e escura por cima (só a borda de cima acende)
+      for (const [dy, col] of [[-1.6, rim], [0, '#0a0610']]) {
+        c.save();
+        c.translate(m.x, m.y + dy);
+        c.fillStyle = col;
+        c.strokeStyle = col;
+        c.lineCap = 'round';
+        c.lineJoin = 'round';
+        this.drawMusician2D(c, m.key, u, bp + m.ph, bob, stop);
+        c.restore();
+      }
+      // o seu músico ganha um canhão de luz
+      if (m.key === mine) {
+        c.save();
+        c.globalCompositeOperation = 'lighter';
+        const sg = c.createLinearGradient(m.x, m.y - m.h * 2.2, m.x, m.y);
+        const k = stop && playing ? 0.05 : 0.12 + 0.06 * pulse;
+        sg.addColorStop(0, 'rgba(255,240,250,0)');
+        sg.addColorStop(1, `rgba(255,240,250,${k})`);
+        c.fillStyle = sg;
+        c.beginPath();
+        c.moveTo(m.x - m.h * 0.08, m.y - m.h * 2.2);
+        c.lineTo(m.x + m.h * 0.08, m.y - m.h * 2.2);
+        c.lineTo(m.x + m.h * 0.32, m.y);
+        c.lineTo(m.x - m.h * 0.32, m.y);
+        c.closePath();
+        c.fill();
+        c.restore();
+      }
+    }
+
+    // plateia: do palco até a beirada de baixo; cada fileira vira um só desenho (rápido em aparelho fraco)
+    const e = this.failed || this.eliminated || t < 0 ? 0 : Math.max(0, Math.min(1, (this.rock - 0.2) / 0.6));
+    const n = S.rows.length;
     c.lineCap = 'round';
-    for (const m of this.crowd) {
-      const r = m.r;
-      const jump = Math.max(0, Math.sin((bp + m.ph) * Math.PI * 2));
-      const by = m.base - r * (0.12 + 0.9 * e) * jump * jump;
-      const body = m.row ? '#030106' : '#0d0717';
-      c.fillStyle = body;
-      c.strokeStyle = body;
-      if (m.arms && e > m.thr * 0.9) {
-        c.lineWidth = r * 0.5;
-        const sway = Math.sin((bp + m.ph) * Math.PI) * r * 0.3;
-        for (let a = 0; a < m.arms; a++) {
-          const sd = m.arms === 2 ? (a ? 1 : -1) : m.side;
-          c.beginPath();
-          c.moveTo(m.x + sd * r * 0.9, by - r * 0.6);
-          c.lineTo(m.x + sd * r * 1.5 + sway, by - r * 3.7);
-          c.stroke();
-        }
+    S.rows.forEach((row) => {
+      const depth = row.k / Math.max(1, n - 1); // 0 = perto do palco, 1 = perto da câmera
+      const ys = row.people.map((p) => {
+        const j = Math.max(0, Math.sin((bp + p.ph) * Math.PI * 2));
+        return row.base + p.dy - row.r * p.s * (0.1 + 0.7 * e) * j * j;
+      });
+      const shade = Math.round(13 - depth * 10);
+      const col = `rgb(${shade},${Math.round(shade * 0.5)},${Math.round(shade * 1.7)})`;
+      c.fillStyle = col;
+      c.strokeStyle = col;
+      if (e > 0.3) {
+        // braços para cima, com a luz do palco por trás
+        c.strokeStyle = rgba(rim, 0.16 + 0.22 * (1 - depth));
+        c.lineWidth = row.r * 0.42;
+        c.beginPath();
+        row.people.forEach((p, i) => {
+          if (!p.arms) return;
+          const r = row.r * p.s;
+          for (const sd of [-1, 1]) {
+            c.moveTo(p.x + sd * r * 0.9, ys[i] - r * 0.3);
+            c.lineTo(p.x + sd * r * 1.5, ys[i] - r * 3.1);
+          }
+        });
+        c.stroke();
       }
       c.beginPath();
-      c.ellipse(m.x, by + r * 0.6, r * 1.6, r * 1.4, 0, Math.PI, 0);
-      c.lineTo(m.x + r * 1.6, by + r * 3);
-      c.lineTo(m.x - r * 1.6, by + r * 3);
+      row.people.forEach((p, i) => {
+        const r = row.r * p.s;
+        const y = ys[i];
+        c.moveTo(p.x - r * 1.5, y + r * 0.9);
+        c.ellipse(p.x, y + r * 0.9, r * 1.5, r * 1.3, 0, Math.PI, 0);
+        c.lineTo(p.x + r * 1.5, y + r * 4.5);
+        c.lineTo(p.x - r * 1.5, y + r * 4.5);
+        c.closePath();
+        c.moveTo(p.x + r, y - r * 0.9);
+        c.arc(p.x, y - r * 0.9, r, 0, Math.PI * 2);
+      });
+      c.fill();
+      // luz do palco contornando as cabeças (mais fraca em quem está perto da câmera)
+      c.strokeStyle = rgba(rim, 0.5 - depth * 0.32);
+      c.lineWidth = 1.2 + depth;
+      c.beginPath();
+      row.people.forEach((p, i) => {
+        const r = row.r * p.s;
+        const a0 = Math.PI * 1.15;
+        c.moveTo(p.x + Math.cos(a0) * r, ys[i] - r * 0.9 + Math.sin(a0) * r);
+        c.arc(p.x, ys[i] - r * 0.9, r, a0, Math.PI * 1.85);
+      });
+      c.stroke();
+    });
+  }
+
+  /** Um músico em silhueta, com os pés em (0,0). u: unidade (altura/9,5); b: posição em batidas; nod: 1 na batida. */
+  drawMusician2D(c, key, u, b, nod, stop) {
+    const line = (w, pts) => {
+      c.lineWidth = w * u;
+      c.beginPath();
+      pts.forEach(([x, y], i) => (i ? c.lineTo(x * u, y * u) : c.moveTo(x * u, y * u)));
+      c.stroke();
+    };
+    const circle = (x, y, r) => {
+      c.beginPath();
+      c.arc(x * u, y * u, r * u, 0, Math.PI * 2);
+      c.fill();
+    };
+    const ell = (x, y, rx, ry, rot = 0) => {
+      c.beginPath();
+      c.ellipse(x * u, y * u, rx * u, ry * u, rot, 0, Math.PI * 2);
+      c.fill();
+    };
+    const sway = stop ? 0 : Math.sin(b * Math.PI) * 0.15;
+    const seated = key === 'drums';
+    const hip = seated ? -3.2 : -4.5;
+    const dip = nod * 0.15;
+    if (key === 'drums') {
+      // bateria na frente do baterista: bumbo, tons e pratos
+      const hit = stop ? 0 : Math.pow(1 - (b - Math.floor(b)), 3);
+      const side = Math.floor(b) % 2;
+      line(0.55, [[-0.9, hip - 3 + dip], [-1.6 - (side ? 0 : 0.4 * (1 - hit)), hip - 1.6], [-2.3, hip - 0.6 - (side ? 0 : 1 - hit)]]);
+      line(0.55, [[0.9, hip - 3 + dip], [1.6 + (side ? 0.4 * (1 - hit) : 0), hip - 1.6], [2.3, hip - 0.6 - (side ? 1 - hit : 0)]]);
+      c.beginPath();
+      c.moveTo(-1.05 * u, (hip - 3 + dip) * u);
+      c.lineTo(1.05 * u, (hip - 3 + dip) * u);
+      c.lineTo(0.75 * u, hip * u);
+      c.lineTo(-0.75 * u, hip * u);
       c.closePath();
       c.fill();
-      c.beginPath();
-      c.arc(m.x, by - r * 1.35, r, 0, Math.PI * 2);
-      c.fill();
-      c.strokeStyle = rgba(rim, m.row ? 0.55 : 0.32);
-      c.lineWidth = 1.8;
-      c.beginPath();
-      c.arc(m.x, by - r * 1.35, r, Math.PI * 1.15, Math.PI * 1.85);
-      c.stroke();
+      circle(nod * 0.1, hip - 4 + dip, 0.65);
+      circle(0, -1.8, 1.8);
+      ell(-1.7, -3.6, 0.9, 0.35);
+      ell(1.8, -2.9, 1.0, 0.4);
+      ell(-2.8, -6.2, 1.4, 0.18, 0.2);
+      ell(2.9, -5.6, 1.5, 0.18, -0.2);
+      line(0.12, [[-2.8, -6.2], [-2.8, 0]]);
+      line(0.12, [[2.9, -5.6], [2.9, 0]]);
+      return;
+    }
+    // pernas, tronco e cabeça
+    line(0.8, [[-0.5, hip], [-0.65, 0]]);
+    line(0.8, [[0.5, hip], [0.65, 0]]);
+    c.save();
+    c.translate(0, dip * u);
+    c.rotate(sway * 0.3);
+    c.beginPath();
+    c.moveTo(-1.05 * u, -7.6 * u);
+    c.lineTo(1.05 * u, -7.6 * u);
+    c.lineTo(0.75 * u, hip * u);
+    c.lineTo(-0.75 * u, hip * u);
+    c.closePath();
+    c.fill();
+    circle(nod * 0.12, -8.6 + nod * 0.15, 0.68);
+    const strum = stop ? 0 : Math.sin(b * Math.PI * (key === 'bass' ? 2 : 4));
+    if (key === 'guitar' || key === 'bass') {
+      const len = key === 'bass' ? 5 : 3.8;
+      ell(-0.4, -5.2, 1.25, 0.95, 0.4);
+      line(0.32, [[0.4, -5.6], [0.4 + len * 0.92, -5.6 - len * 0.42]]);
+      line(0.5, [[-1.05, -7.4], [-1.4, -5.9], [-0.5, -5.4 + strum * 0.35]]);
+      line(0.5, [[1.05, -7.4], [2.1, -6.5], [2.9, -6.6]]);
+    } else if (key === 'singer') {
+      const raise = stop ? 0 : Math.max(0, Math.sin(((b % 16) / 16) * Math.PI) * 1.6 - 0.6);
+      line(0.5, [[-1.05, -7.4], [-1.6, -6.2], [-0.45, -8.1]]);
+      line(0.5, [[1.05, -7.4], [1.5 + raise * 0.6, -6 - raise * 2.6], [1.8 + raise * 0.4, -4.6 - raise * 5.2]]);
+    } else if (key === 'keys') {
+      const run = stop ? 0 : Math.sin(b * Math.PI) * 0.6;
+      line(0.5, [[-1.05, -7.4], [-1.3, -6], [-1 + run, -5.3]]);
+      line(0.5, [[1.05, -7.4], [1.3, -6], [1 + run, -5.3]]);
+    }
+    c.restore();
+    if (key === 'keys') {
+      c.fillRect(-2.8 * u, -5.3 * u, 5.6 * u, 0.45 * u);
+      line(0.18, [[-1.6, -5], [1.6, 0]]);
+      line(0.18, [[1.6, -5], [-1.6, 0]]);
     }
   }
 
@@ -1074,7 +1314,8 @@ export class Game {
       c.lineTo(p.x, p.y);
       c.stroke();
       if (p.glow) {
-        const s = p.size * 5;
+        const s = p.size * 4;
+        c.globalAlpha = k * 0.6;
         c.drawImage(glowSprite(p.color), p.x - s, p.y - s, s * 2, s * 2);
       }
     }
@@ -1098,7 +1339,7 @@ export class Game {
     const v = m.view;
     const w = Math.max(90, Math.min(m.slotW - 10, 168));
     const h = this.bands ? 80 : 64;
-    return { x: v.cx - w / 2, y: project(v, -0.05).y + v.laneW * 0.12 + 8, w, h };
+    return { x: v.cx - w / 2, y: project(v, BOTTOM_D).y + v.laneW * 0.12 + 8, w, h };
   }
 
   drawMiniLabel(c, m) {

@@ -19,6 +19,7 @@ export const DEFAULTS = {
   color: '#ff2e88',
   difficulty: 'medium',
   instrument: 'full',
+  graphics: 'high', // 'high' = pista e palco em 3D (Three.js); 'light' = desenho 2D, para aparelhos fracos
 };
 
 export function loadSettings() {

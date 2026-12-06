@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { WebSocketServer } = require('ws');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -47,6 +48,17 @@ const MIME = {
 };
 
 /** Endereços IPv4 desta máquina na rede local (Wi-Fi/cabo primeiro). */
+// Bibliotecas em public/vendor (o Three.js do modo 3D): comprimidas uma vez e guardadas na memória
+const gzipCache = new Map();
+function gzipped(file, data) {
+  let gz = gzipCache.get(file);
+  if (!gz) {
+    gz = zlib.gzipSync(data, { level: 9 });
+    gzipCache.set(file, gz);
+  }
+  return gz;
+}
+
 function lanAddresses() {
   const found = [];
   for (const [name, list] of Object.entries(os.networkInterfaces())) {
@@ -606,10 +618,20 @@ const server = http.createServer((req, res) => {
       res.end('Não encontrado');
       return;
     }
-    res.writeHead(200, {
+    // as bibliotecas de public/vendor têm a versão no nome: o navegador pode guardar por um ano
+    const vendor = pathname.startsWith('/vendor/');
+    const headers = {
       'content-type': MIME[path.extname(file)] || 'application/octet-stream',
-      'cache-control': 'no-cache',
-    });
+      'cache-control': vendor ? 'public, max-age=31536000, immutable' : 'no-cache',
+    };
+    if (vendor && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+      headers['content-encoding'] = 'gzip';
+      headers.vary = 'accept-encoding';
+      res.writeHead(200, headers);
+      res.end(gzipped(file, data));
+      return;
+    }
+    res.writeHead(200, headers);
     res.end(data);
   });
 });
