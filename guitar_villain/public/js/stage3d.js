@@ -17,6 +17,21 @@ const MAX_BEATS = 24;
 
 const C = (hex, k = 1) => new T.Color(hex).multiplyScalar(k);
 
+// maior duração de sustentação do chart (cache por array de notas):
+// a janela de busca precisa voltar no tempo o suficiente para achar o
+// começo de notas longas que ainda estão sendo seguradas/na tela.
+const _maxDurCache = new WeakMap();
+function maxSustain(notes) {
+  let m = _maxDurCache.get(notes);
+  if (m === undefined || notes.length !== m.len) {
+    let d = 0;
+    for (const n of notes) if (n.dur > d) d = n.dur;
+    m = { d, len: notes.length };
+    _maxDurCache.set(notes, m);
+  }
+  return m.d;
+}
+
 function lowerBound(notes, t) {
   let lo = 0;
   let hi = notes.length;
@@ -1024,7 +1039,7 @@ export class Stage3D {
     const Z = this.Z;
     const t = f.t;
     const look = f.look;
-    const i0 = lowerBound(notes, t + BOTTOM_D * look - 2);
+    const i0 = lowerBound(notes, t + BOTTOM_D * look - maxSustain(notes) - 0.1);
     const i1 = lowerBound(notes, t + look * 1.02);
     let used = 0;
     for (let i = i0; i < i1 && used < MAX_TAILS; i++) {

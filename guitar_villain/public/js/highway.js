@@ -677,7 +677,7 @@ export function drawHighway(c, v, o) {
   }
 
   // janela visível de notas
-  const tMin = o.t + BOTTOM_D * o.look - 2; // sustentações longas podem começar antes
+  const tMin = o.t + BOTTOM_D * o.look - maxSustain(notes) - 0.1; // sustentações longas começam antes
   const tMax = o.t + o.look * 1.02;
   const i0 = lowerBound(notes, tMin);
   const i1 = lowerBound(notes, tMax);
@@ -847,6 +847,21 @@ export function drawHighway(c, v, o) {
     }
     c.globalCompositeOperation = 'source-over';
   }
+}
+
+// maior duração de sustentação do chart (cache por array de notas):
+// a janela de busca precisa voltar no tempo o suficiente para achar o
+// começo de notas longas que ainda estão sendo seguradas/na tela.
+const _maxDurCache = new WeakMap();
+function maxSustain(notes) {
+  let m = _maxDurCache.get(notes);
+  if (m === undefined || notes.length !== m.len) {
+    let d = 0;
+    for (const n of notes) if (n.dur > d) d = n.dur;
+    m = { d, len: notes.length };
+    _maxDurCache.set(notes, m);
+  }
+  return m.d;
 }
 
 function lowerBound(notes, t) {
