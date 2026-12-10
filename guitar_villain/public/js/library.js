@@ -465,6 +465,12 @@ function commonTitle(names) {
   return pre.replace(/[\s_\-–—(]+$/, '').trim();
 }
 
+/** Faixas usadas na análise da música inteira (pista Geral): todas menos a voz (se sobrar alguma). */
+function refBuffers(stems) {
+  const inst = stems.filter((s) => !/^vocals/.test(s.role));
+  return (inst.length ? inst : stems).map((s) => s.buffer);
+}
+
 /**
  * Analisa os arquivos escolhidos pelo admin.
  * items: [{ file, role }] — um item só = MP3 único (a música inteira); vários = faixas separadas.
@@ -507,8 +513,9 @@ export async function analyzeFiles(items, ctx, onProgress) {
     const jobs = single
       ? [{ key: 'mix', profile: 'mix', label: '', buffers: [stems[0].buffer] }]
       : [
-          // a música inteira dá as batidas e as notas dos trechos sem nenhum instrumento (pista Geral)
-          { key: 'ref', profile: 'mix', label: 'Música inteira', buffers: stems.map((s) => s.buffer) },
+          // a música inteira (sem a voz) dá as batidas e as notas dos trechos sem nenhum instrumento (pista Geral):
+          // a voz fica de fora para a Geral não gerar notas do que o vocal canta
+          { key: 'ref', profile: 'mix', label: 'Música inteira', buffers: refBuffers(stems) },
           ...parts.map((k) => ({ key: k, profile: k, label: PART_LABEL[k], buffers: [stems.find((s) => s.role === k).buffer] })),
         ];
     for (const [i, job] of jobs.entries()) {

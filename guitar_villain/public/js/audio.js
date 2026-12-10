@@ -372,6 +372,16 @@ export class AudioEngine {
       this.g.muted.add(vol);
       return this._fade(vol, now, 0, 0.015);
     }
+    // faixas separadas sem uma faixa certa para calar (pista Geral num trecho sem instrumento, ou quando
+    // você perde): somem só os instrumentos; a voz e o acompanhamento ("backing") seguem iguais
+    const inst = Object.entries(this.g.stemVol || {}).filter(([k]) => k !== 'backing' && k !== 'mix').map(([, v]) => v);
+    if (inst.length) {
+      for (const v of inst) {
+        this.g.muted.add(v);
+        this._fade(v, now, 0, 0.015);
+      }
+      return;
+    }
     if (this.g.kind === 'mp3') return this._muffle(now, 0.18, 0.95, 0.02);
     this.g.gate.gain.cancelScheduledValues(now);
     this.g.gate.gain.setTargetAtTime(0, now, 0.015);
