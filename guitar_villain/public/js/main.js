@@ -25,6 +25,8 @@ if (!settings.name) settings.name = `Vilão ${10 + Math.floor(Math.random() * 90
 if (!DIFFS[settings.difficulty]) settings.difficulty = 'medium';
 if (!DIFFS[settings.careerDiff]) settings.careerDiff = settings.difficulty;
 if (![2, 3, 4].includes(settings.bandSize)) settings.bandSize = 2;
+if (!['public', 'private'].includes(settings.roomVis)) settings.roomVis = 'public';
+if (typeof settings.roomName !== 'string') settings.roomName = '';
 
 const audio = new AudioEngine();
 audio.volume = settings.volume;
@@ -61,6 +63,9 @@ const app = {
   careerPlay: null, // { tierId, songId, diff } que está tocando
   encoreNext: null, // bis que acabou de ser liberado
   starting: false,
+  roomList: null, // salas abertas (tela do multiplayer); null = ainda não chegou
+  prepLoad: null, // música da preparação que já mandei baixar
+  rouletteKey: null, // roleta que está girando na tela (para não recomeçar a animação)
 };
 window.GV = app; // ajuda na depuração pelo console
 
@@ -69,7 +74,11 @@ window.GV = app; // ajuda na depuração pelo console
 ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'].forEach((ev) => window.addEventListener(ev, () => audio.ensure(), { capture: true }));
 
 function show(id) {
+  const prev = currentScreen();
   $$('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
+  // a lista de salas abertas só chega enquanto a tela do multiplayer está aberta
+  if (id === 'screen-multi' && prev !== id) watchRooms(true);
+  else if (prev === 'screen-multi' && id !== prev) watchRooms(false);
   // na partida: nada de selecionar texto nem abrir menu ao segurar o dedo na tela (celular)
   document.body.classList.toggle('in-game', id === 'screen-game');
   if (id === 'screen-game') getSelection()?.removeAllRanges();
@@ -283,6 +292,7 @@ onLibraryChange(() => {
   document.body.classList.toggle('is-admin', isAdmin());
   const scr = currentScreen();
   if (scr === 'screen-room' && (app.mode === 'solo' || app.room)) renderRoom();
+  if (scr === 'screen-prep') renderPrep();
   if (scr === 'screen-career') renderCareer();
 });
 document.body.classList.toggle('is-admin', isAdmin());
@@ -307,6 +317,7 @@ function openPractice() {
 }
 
 // ================================================================ multiplayer
+// A tela mostra a lista de todas as salas (abertas e fechadas); criar sala é um passo a passo num modal.
 function openMulti() {
   ensureName();
   renderMulti();
@@ -314,15 +325,165 @@ function openMulti() {
 }
 
 function renderMulti() {
-  $$('#multi-format [data-size]').forEach((b) => b.classList.toggle('sel', +b.dataset.size === settings.bandSize));
+  renderRoomList();
 }
-$('#multi-format').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-size]');
-  if (!b) return;
-  settings.bandSize = +b.dataset.size;
-  saveSettings(settings);
-  renderMulti();
+
+function watchRooms(on) {
+  if (on) app.roomList = null;
+  if (net.connected) net.send('watchRooms', { on });
+  if (on) renderRoomList();
+}
+
+const ROOM_STATE = { lobby: 'na sala', prep: 'preparando', playing: 'jogando' };
+const modeLabel = (mode, teamSize) => (mode === 'bands' ? `Bandas ${teamSize}x${teamSize}` : 'Battle Royale');
+
+/** Todas as salas: na aberta qualquer um entra; na fechada só com o código. */
+function renderRoomList() {
+  const list = $('#room-list');
+  const rooms = app.roomList;
+  $('#rooms-count').textContent = rooms?.length ? `(${rooms.length})` : '';
+  if (!rooms) {
+    list.innerHTML = `<li class="empty">${net.connected ? 'Buscando salas…' : 'Conectando ao servidor…'}</li>`;
+    return;
+  }
+  if (!rooms.length) {
+    list.innerHTML = '<li class="empty">Nenhuma sala agora. Clique em <b>+ Criar sala</b> e chame os amigos!</li>';
+    return;
+  }
+  list.innerHTML = rooms
+    .map((r) => {
+      const full = r.players >= r.capacity;
+      const sub = [modeLabel(r.mode, r.teamSize), r.host && `líder ${esc(r.host)}`, ROOM_STATE[r.state]].filter(Boolean).join(' · ');
+      return `<li class="${full ? 'full' : ''} ${r.locked ? 'locked' : ''}">
+        <span class="rl-lock" title="${r.locked ? 'Sala fechada: precisa do código' : 'Sala aberta'}">${r.locked ? '🔒' : '🔓'}</span>
+        <span class="rl-name">${esc(r.name)}</span>
+        <span class="rl-sub">${sub}</span>
+        <span class="rl-count"><b>${r.players}</b>/${r.capacity}</span>
+        <button class="btn small ${r.locked ? '' : 'primary'}" data-join="${esc(r.id)}" ${full ? 'disabled' : ''}>${full ? 'Cheia' : r.locked ? 'Entrar com código' : 'Entrar'}</button>
+      </li>`;
+    })
+    .join('');
+}
+$('#room-list').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-join]');
+  if (!b || b.disabled) return;
+  const r = app.roomList?.find((x) => x.id === b.dataset.join);
+  if (!r) return;
+  if (!r.locked) return joinRoom({ id: r.id });
+  // sala fechada: pede o código
+  app.codeRoom = r;
+  $('#code-room-name').innerHTML = `<b>${esc(r.name)}</b> · ${modeLabel(r.mode, r.teamSize)}`;
+  $('#code-input').value = '';
+  openModal('#modal-code');
+  setTimeout(() => $('#code-input').focus(), 30);
 });
+function joinWithModalCode() {
+  const code = $('#code-input').value.trim().toUpperCase();
+  if (code.length !== 4) return toast('Digite o código de 4 letras da sala.');
+  joinRoom({ code, expect: app.codeRoom?.id });
+}
+$('#btn-code-join').onclick = joinWithModalCode;
+$('#code-input').addEventListener('keydown', (e) => e.key === 'Enter' && joinWithModalCode());
+$('#code-input').addEventListener('input', (e) => (e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, '')));
+
+net.on('rooms', (m) => {
+  app.roomList = m.rooms || [];
+  if (currentScreen() === 'screen-multi') renderRoomList();
+});
+
+// ---------------------------------------------------------------- criar sala: passo a passo
+const create = { step: 0, mode: 'ffa' };
+const CREATE_STEPS = [
+  { key: 'mode', title: 'Qual o modo?' },
+  { key: 'format', title: 'Qual o formato?', only: () => create.mode === 'bands' },
+  { key: 'vis', title: 'Aberta ou fechada?' },
+  { key: 'name', title: 'Dê um nome para a sala' },
+];
+const createSteps = () => CREATE_STEPS.filter((s) => !s.only || s.only());
+
+function openCreate() {
+  ensureName();
+  create.step = 0;
+  create.mode = settings.roomMode === 'bands' ? 'bands' : 'ffa';
+  renderCreate();
+  openModal('#modal-create');
+}
+$('#btn-open-create').onclick = openCreate;
+
+const choice = (attr, val, sel, icon, title, desc) =>
+  `<button class="choice-card ${sel ? 'sel' : ''}" data-${attr}="${val}"><span class="choice-icon">${icon}</span><b>${title}</b><small>${desc}</small></button>`;
+
+function renderCreate() {
+  const steps = createSteps();
+  const st = steps[create.step];
+  $('#create-step').textContent = `Passo ${create.step + 1} de ${steps.length}`;
+  $('#create-title').textContent = st.title;
+  $('#create-dots').innerHTML = steps.map((s, i) => `<li class="${i === create.step ? 'on' : i < create.step ? 'done' : ''}"></li>`).join('');
+  const body = $('#create-body');
+  if (st.key === 'mode') {
+    body.innerHTML = `<div class="choice-grid">
+      ${choice('mode', 'ffa', create.mode === 'ffa', '⚔️', 'Battle Royale', 'Todo mundo contra todo mundo, de 2 a 8 vilões. O líder escolhe a música, o instrumento e a dificuldade de todos. Quem fizer mais pontos vence.')}
+      ${choice('mode', 'bands', create.mode === 'bands', '🥁', 'Banda contra banda', 'Duas bandas na mesma música. Vocês votam na música (empate vai para a roleta), a banda escolhe os instrumentos e cada um pega o seu.')}
+    </div>`;
+  } else if (st.key === 'format') {
+    const n = settings.bandSize;
+    body.innerHTML = `<div class="choice-grid three">
+      ${choice('size', 2, n === 2, '👥', '2x2', '4 pessoas')}
+      ${choice('size', 3, n === 3, '👥', '3x3', '6 pessoas')}
+      ${choice('size', 4, n === 4, '👥', '4x4', '8 pessoas, a banda toca todos os instrumentos')}
+    </div>`;
+  } else if (st.key === 'vis') {
+    body.innerHTML = `<div class="choice-grid">
+      ${choice('vis', 'public', settings.roomVis === 'public', '🔓', 'Aberta', 'Aparece na lista e qualquer um pode entrar.')}
+      ${choice('vis', 'private', settings.roomVis === 'private', '🔒', 'Fechada', 'Também aparece na lista, mas só entra quem tiver o código.')}
+    </div>`;
+  } else {
+    const summary = [modeLabel(create.mode, settings.bandSize), settings.roomVis === 'private' ? '🔒 Fechada' : '🔓 Aberta'].join(' · ');
+    body.innerHTML = `<label class="field"><span>Nome da sala</span>
+      <input id="room-name" maxlength="28" placeholder="Ex.: Sala de ${esc(settings.name)}" autocomplete="off" spellcheck="false" value="${esc(settings.roomName)}"></label>
+      <p class="hint">${summary}. Sem nome, ela fica como “Sala de ${esc(settings.name)}”.</p>`;
+    setTimeout(() => $('#room-name')?.focus(), 30);
+  }
+  $('#btn-create-back').classList.toggle('invisible', create.step === 0);
+  $('#btn-create-next').textContent = create.step === steps.length - 1 ? 'Criar sala' : 'Próximo →';
+}
+
+$('#create-body').addEventListener('click', (e) => {
+  const b = e.target.closest('.choice-card');
+  if (!b) return;
+  if (b.dataset.mode) {
+    create.mode = b.dataset.mode;
+    settings.roomMode = create.mode;
+  } else if (b.dataset.size) settings.bandSize = +b.dataset.size;
+  else if (b.dataset.vis) settings.roomVis = b.dataset.vis;
+  saveSettings(settings);
+  // escolher já avança para o próximo passo
+  create.step++;
+  renderCreate();
+});
+$('#create-body').addEventListener('input', (e) => {
+  if (e.target.id !== 'room-name') return;
+  settings.roomName = e.target.value.slice(0, 28);
+  saveSettings(settings);
+});
+$('#create-body').addEventListener('keydown', (e) => e.key === 'Enter' && e.target.id === 'room-name' && $('#btn-create-next').click());
+$('#btn-create-back').onclick = () => {
+  create.step = Math.max(0, create.step - 1);
+  renderCreate();
+};
+$('#btn-create-next').onclick = () => {
+  if (create.step < createSteps().length - 1) {
+    create.step++;
+    return renderCreate();
+  }
+  closeModals();
+  createRoom({
+    mode: create.mode,
+    teamSize: settings.bandSize,
+    visibility: settings.roomVis,
+    name: settings.roomName.trim(),
+  });
+};
 
 async function goOnline() {
   ensureName();
@@ -339,18 +500,21 @@ async function createRoom(opts) {
     toast('Não consegui conectar ao servidor. Ele está rodando? (npm start)');
   }
 }
-$('#btn-create-ffa').onclick = () => createRoom({ mode: 'ffa' });
-$('#btn-create-bands').onclick = () => createRoom({ mode: 'bands', teamSize: settings.bandSize });
 
-async function joinCode() {
-  const code = $('#join-code').value.trim().toUpperCase();
-  if (code.length !== 4) return toast('Digite o código de 4 letras da sala.');
+/** Entra numa sala: { id } pela lista (sala aberta) ou { code } com o código (qualquer sala). */
+async function joinRoom(target) {
   try {
     await goOnline();
-    net.send('join', { code });
+    net.send('join', target);
   } catch {
     toast('Não consegui conectar ao servidor.');
   }
+}
+
+function joinCode() {
+  const code = $('#join-code').value.trim().toUpperCase();
+  if (code.length !== 4) return toast('Digite o código de 4 letras da sala.');
+  joinRoom({ code });
 }
 $('#btn-join').onclick = joinCode;
 $('#join-code').addEventListener('keydown', (e) => e.key === 'Enter' && joinCode());
@@ -366,6 +530,7 @@ if (invited) {
 
 // ================================================================ rede
 net.on('room', (m) => {
+  if (!$('#modal-code').classList.contains('hidden')) closeModals();
   app.room = m;
   app.mode = 'online';
   setBodyMode();
@@ -376,6 +541,21 @@ net.on('room', (m) => {
     show('screen-room');
     loadLibrary();
   }
+  // banda contra banda: a preparação (votação da música e instrumentos) tem a sua própria tela
+  const inPrep = m.state === 'prep' && !!m.prep?.roster.includes(app.myId);
+  if (!inPrep) {
+    app.prepLoad = null;
+    app.rouletteKey = null;
+  }
+  if (inPrep && currentScreen() !== 'screen-game') {
+    if (currentScreen() !== 'screen-prep') {
+      stopPreview();
+      show('screen-prep');
+    }
+    renderPrep();
+    return;
+  }
+  if (currentScreen() === 'screen-prep') show('screen-room');
   renderRoom();
 });
 net.on('error', (m) => toast(m.msg));
@@ -393,6 +573,7 @@ net.on('close', () => {
   setBodyMode();
   setUrlRoom(null);
   $('#pause').classList.add('hidden');
+  renderMulti();
   show('screen-multi');
   toast('A conexão com o servidor caiu.');
 });
@@ -419,6 +600,7 @@ async function presenceConnect() {
     await net.connect();
     presence.tries = 0;
     sendPresence();
+    if (currentScreen() === 'screen-multi') watchRooms(true);
   } catch {
     presenceRetry();
   }
@@ -443,6 +625,8 @@ function renderOnline(m = presence.last) {
 net.on('online', (m) => renderOnline(m));
 net.on('close', () => {
   renderOnline(null);
+  app.roomList = null;
+  if (currentScreen() === 'screen-multi') renderRoomList();
   if (!presence.retry) presenceRetry(); // (ao sair de uma sala já tem uma reconexão marcada)
 });
 document.addEventListener('visibilitychange', () => {
@@ -470,6 +654,8 @@ function handleFeed(m) {
     app.game?.addFeed(`${cap(playerName(m.from))} lançou ${info.icon} ${info.label} em ${playerName(m.to)}`, m.to === app.myId ? '#fca5a5' : '#e9d5ff');
   } else if (m.kind === 'eliminated') {
     app.game?.addFeed(`☠ ${cap(playerName(m.id))} foi eliminado!`, '#fca5a5');
+  } else if (m.kind === 'prepCancel') {
+    toast(m.msg, 5000);
   } else if (m.kind === 'left') {
     if (app.game) app.game.addFeed(`${m.name} saiu da sala`, '#a596b8');
     else toast(`${m.name} saiu da sala.`);
@@ -488,24 +674,17 @@ function myPlayer() {
 }
 const bandCount = (r, team) => r.players.filter((p) => p.team === team).length;
 
-/** Na banda, quem já toca cada instrumento (só vale se a música tem instrumentos para todos da banda). */
-function takenInBand(song, me) {
-  const r = app.room;
-  const taken = new Map();
-  if (app.mode !== 'online' || r?.mode !== 'bands' || !me || !song) return taken;
-  const mates = r.players.filter((p) => p.team === me.team);
-  if (partsOf(song).length < mates.length) return taken;
-  for (const p of mates) if (p.id !== me.id) taken.set(p.instrument, p.name);
-  return taken;
-}
-
 function playerItem(p, r, multi) {
   const online = app.mode === 'online';
+  const bands = online && r.mode === 'bands';
   const tags = [];
   if (online && p.id === r.hostId) tags.push('<span class="badge host">👑 líder</span>');
-  if (multi && PART_LABEL[p.instrument]) tags.push(`<span class="badge inst">${PART_LABEL[p.instrument]}</span>`);
+  // Battle Royale: todo mundo toca o mesmo instrumento (aparece no quadro do instrumento); banda: só depois da preparação
+  const showInst = online ? bands && p.inGame : multi;
+  if (showInst && PART_LABEL[p.instrument]) tags.push(`<span class="badge inst">${PART_LABEL[p.instrument]}</span>`);
   tags.push(`<span class="badge diff-${p.difficulty}">${DIFFS[p.difficulty]?.label || ''}</span>`);
-  if (online && p.id !== r.hostId) tags.push(`<span class="badge ${p.ready ? 'ready' : ''}">${p.ready ? 'pronto' : 'esperando'}</span>`);
+  // na banda contra banda o líder também dá pronto (a partida começa sozinha quando todos estão prontos)
+  if (online && (bands || p.id !== r.hostId)) tags.push(`<span class="badge ${p.ready ? 'ready' : ''}">${p.ready ? 'pronto' : 'esperando'}</span>`);
   if (online && p.inGame) tags.push('<span class="badge">tocando</span>');
   const you = p.id === app.myId || p.id === 'me' ? ' <span class="me">(você)</span>' : '';
   return `<li><span class="dot" style="color:${p.color};background:${p.color}"></span><span class="pname">${esc(p.name)}${you}</span>${tags.join('')}</li>`;
@@ -532,18 +711,18 @@ function renderRoom() {
   }
   $('#player-count').textContent = online ? `${r.players.length}/${r.capacity || 8}` : '';
   if (online) {
-    $('#room-kind').textContent = bands ? `Bandas ${r.teamSize}x${r.teamSize}` : 'Sala aberta';
+    const kind = modeLabel(r.mode, r.teamSize);
+    $('#room-kind').textContent = r.visibility === 'private' ? `🔒 Sala fechada · ${kind}` : `${r.name || 'Sala aberta'} · ${kind}`;
     const room = bands ? `Cabem ${r.capacity} pessoas (${r.teamSize} por banda).` : 'Cabem até 8 vilões por sala.';
+    const vis =
+      r.visibility === 'private'
+        ? 'Sala fechada: aparece na lista do multiplayer, mas só entra quem tiver o código.'
+        : 'Sala aberta: aparece na lista do multiplayer e qualquer um pode entrar.';
     $('#share-hint').innerHTML = app.lanUrl
-      ? `Mande o convite para os amigos. Na mesma rede eles também podem abrir <b>${esc(app.lanUrl)}</b> e digitar o código <b>${r.code}</b>. ${room}`
-      : `Mande o código ou o convite para seus amigos. ${room}`;
+      ? `${vis} Mande o convite para os amigos. Na mesma rede eles também podem abrir <b>${esc(app.lanUrl)}</b> e digitar o código <b>${r.code}</b>. ${room}`
+      : `${vis} Mande o código ou o convite para seus amigos. ${room}`;
     $('#room-code').textContent = r.code;
-    $('#battle-desc').textContent = bands
-      ? 'Ativar o Poder Vilão lança um ataque em quem lidera a banda rival: Névoa, Tremor, Turbo ou Espelho. Quem deixar a plateia zerar é eliminado; se a banda inteira cair, ela perde.'
-      : 'Ativar o Poder Vilão lança um ataque em quem está na liderança: Névoa, Tremor, Turbo ou Espelho. Se a plateia te vaiar até zerar, você é eliminado.';
   }
-  $('#battle-toggle').checked = !!r?.battle;
-  $('#battle-toggle').disabled = !host;
   $('#song-host-hint').textContent = online ? (host ? '(você escolhe)' : '(o líder escolhe)') : '';
 
   renderSongs(sel, host);
@@ -554,7 +733,9 @@ function renderRoom() {
   const noSong = !song;
   const pending = !!song?.pending;
   renderParts(song, me);
-  if (noSong) {
+  if (bands && (noSong || r.state === 'lobby')) {
+    $('#song-info').innerHTML = '<b>Música por votação</b><br><span class="muted">Quando todo mundo der pronto, vocês votam na música e escolhem os instrumentos.</span>';
+  } else if (noSong) {
     const hint = !libraryIds().length ? '' : host ? 'Escolha uma na lista.' : 'Esperando o líder escolher.';
     $('#song-info').innerHTML = `<b>Nenhuma música escolhida</b>${hint ? `<br><span class="muted">${hint}</span>` : ''}`;
   } else if (pending) {
@@ -574,7 +755,9 @@ function renderRoom() {
 
   const startBtn = $('#btn-start');
   const readyBtn = $('#btn-ready');
-  if (online) {
+  if (bands) {
+    renderBandsLobby(r, me, readyBtn, startBtn);
+  } else if (online) {
     readyBtn.classList.toggle('hidden', host);
     readyBtn.classList.toggle('ready-on', !!me?.ready);
     readyBtn.textContent = me?.ready ? '✓ Pronto! (clique para cancelar)' : 'Estou pronto!';
@@ -601,7 +784,7 @@ function renderRoom() {
               ? `${a} x ${b}: as duas bandas estão prontas. Solta o som!`
               : 'Todo mundo pronto. Solta o som!';
     else if (me?.ready) hint = 'Esperando o líder começar…';
-    else hint = bands ? 'Escolha um instrumento que ninguém da sua banda está tocando e clique em “Estou pronto!”.' : 'Escolha a dificuldade e clique em “Estou pronto!”.';
+    else hint = bands ? 'Escolha um instrumento que ninguém da sua banda está tocando e clique em “Estou pronto!”.' : 'Confira a música, o instrumento e a dificuldade que o líder escolheu e clique em “Estou pronto!”.';
     $('#start-hint').textContent = hint;
   } else {
     startBtn.classList.remove('hidden');
@@ -609,6 +792,26 @@ function renderRoom() {
     startBtn.textContent = 'Tocar!';
     $('#start-hint').textContent = `Teclas: ${settings.keys.slice(0, DIFFS[app.diff].lanes).map(keyLabel).join(' ')} · Poder Vilão: ${keyLabel(settings.powerKey)}`;
   }
+}
+
+/** Botões e dica da sala de banda contra banda: todo mundo (o líder também) dá pronto, e a preparação começa sozinha. */
+function renderBandsLobby(r, me, readyBtn, startBtn) {
+  startBtn.classList.add('hidden');
+  readyBtn.classList.remove('hidden');
+  readyBtn.classList.toggle('ready-on', !!me?.ready);
+  readyBtn.textContent = me?.ready ? '✓ Pronto! (clique para cancelar)' : 'Estou pronto!';
+  readyBtn.disabled = r.state !== 'lobby';
+  const [a, b] = TEAMS.map((t) => bandCount(r, t));
+  const waiting = r.players.filter((p) => !p.ready);
+  let hint;
+  if (r.state === 'prep') hint = 'A preparação da partida está rolando. Você entra na próxima.';
+  else if (r.state !== 'lobby') hint = 'Tem uma partida rolando. Você entra na próxima.';
+  else if (!libraryIds().length && libraryState() === 'ready') hint = 'Sem música no servidor ainda.';
+  else if (!a || !b) hint = 'Cada banda precisa de pelo menos uma pessoa. Mande o código para os amigos.';
+  else if (a !== b) hint = `As bandas estão desiguais (${a} x ${b}). Alguém precisa trocar de banda.`;
+  else if (me?.ready) hint = waiting.length ? `Esperando: ${waiting.map((p) => p.name).join(', ')}.` : 'Todo mundo pronto! Indo para a votação…';
+  else hint = 'Escolha sua banda e clique em “Estou pronto!”. Quando todos estiverem prontos, começa a votação da música.';
+  $('#start-hint').textContent = hint;
 }
 
 /** As duas bandas da sala, com as vagas livres e o botão para trocar de banda. */
@@ -649,15 +852,11 @@ function drumLegend(lanes) {
   return names.map((n, i) => `${colors[i]} ${n}`).join(' · ');
 }
 
-/** Botões dos instrumentos de uma música (os ocupados por colegas de banda ficam travados). */
-function partButtons(song, current, { locked = false, taken = new Map() } = {}) {
+/** Botões dos instrumentos de uma música. */
+function partButtons(song, current, { locked = false } = {}) {
   const parts = partsOf(song);
   return parts
-    .map((k) => {
-      const who = k !== current ? taken.get(k) : null;
-      const off = locked || !!who;
-      return `<button data-part="${k}" class="${k === current ? 'sel' : ''}" ${off ? 'disabled' : ''} ${who ? `title="${esc(who)} já toca esse"` : ''}>${PART_LABEL[k]}<span class="stars">${who ? esc(who) : stars(song.parts[k].stars || 0)}</span></button>`;
-    })
+    .map((k) => `<button data-part="${k}" class="${k === current ? 'sel' : ''}" ${locked ? 'disabled' : ''}>${PART_LABEL[k]}<span class="stars">${stars(song.parts[k].stars || 0)}</span></button>`)
     .join('');
 }
 
@@ -670,31 +869,43 @@ function renderParts(song, me) {
   }
   const parts = partsOf(song);
   const want = settings.instrument || 'full';
-  const taken = takenInBand(song, me);
-  if (app.mode === 'online') {
+  const r = app.room;
+  const online = app.mode === 'online';
+  // banda contra banda: o instrumento é escolhido na preparação da partida
+  if (online && r.mode === 'bands') {
     app.part = me?.instrument || 'guitar';
-    // a música nova tem o instrumento que o jogador prefere (e ninguém da banda toca)? pede para o servidor trocar (uma vez só)
-    const req = `${songKey(app.room.song)}:${want}:${me?.team || ''}`;
-    if (app.room.state === 'lobby' && !song.pending && app.part !== want && parts.includes(want) && !taken.has(want) && app.partReq !== req) {
+    $('#parts-box').classList.add('hidden');
+    return;
+  }
+  const host = isHost();
+  if (online) {
+    // Battle Royale: o líder escolhe um instrumento para todo mundo
+    app.part = r.instrument || pickPart(song, 'full');
+    // o líder trocou de música: se ela tem o instrumento que ele prefere, já pede para usar esse (uma vez só)
+    const req = `${songKey(r.song)}:${want}`;
+    if (host && r.state === 'lobby' && app.part !== want && parts.includes(want) && app.partReq !== req) {
       app.partReq = req;
       net.send('setInstrument', { instrument: want });
     }
   } else app.part = pickPart(song, want);
   $('#parts-box').classList.toggle('hidden', parts.length < 2);
   if (parts.length < 2) return;
-  const locked = app.mode === 'online' && app.room?.state !== 'lobby';
+  $('#parts-title').innerHTML = online ? `Instrumento de todos <small>${host ? '(você escolhe)' : '(o líder escolhe)'}</small>` : 'Seu instrumento';
+  const locked = online && (r.state !== 'lobby' || !host);
   $('#parts').style.gridTemplateColumns = `repeat(${parts.length}, 1fr)`;
-  $('#parts').innerHTML = partButtons(song, app.part, { locked, taken });
+  $('#parts').innerHTML = partButtons(song, app.part, { locked });
 }
 
 $('#parts').addEventListener('click', (e) => {
   const b = e.target.closest('[data-part]');
-  if (!b || b.disabled) return;
+  if (!b) return;
+  if (app.mode === 'online' && !isHost()) return toast('Só o líder da sala escolhe o instrumento.');
+  if (b.disabled) return;
   app.part = b.dataset.part;
   settings.instrument = app.part;
   saveSettings(settings);
   if (app.mode === 'online') {
-    app.partReq = `${songKey(app.room.song)}:${app.part}:${myPlayer()?.team || ''}`;
+    app.partReq = `${songKey(app.room.song)}:${app.part}`;
     net.send('setInstrument', { instrument: app.part });
   }
   renderRoom();
@@ -771,6 +982,7 @@ function pickSong(sel) {
 function rerenderLists() {
   const scr = currentScreen();
   if (scr === 'screen-room' && (app.mode === 'solo' || app.room)) renderSongs(currentSel(), isHost());
+  if (scr === 'screen-prep') renderPrep();
   if (scr === 'screen-career') renderCareer();
 }
 
@@ -809,11 +1021,18 @@ function stopPreview() {
 
 function renderDiffs() {
   const sub = { easy: '3 cores', medium: '4 cores', hard: '5 cores', expert: '5 + acordes' };
-  $('#diffs').innerHTML = DIFF_ORDER.map((d) => `<button data-diff="${d}" class="${d === app.diff ? 'sel' : ''}">${DIFFS[d].label}<small>${sub[d]}</small></button>`).join('');
+  // online: só o líder escolhe, e a dificuldade vale para todo mundo
+  const online = app.mode === 'online';
+  const host = isHost();
+  if (online && DIFFS[app.room?.difficulty]) app.diff = app.room.difficulty;
+  $('#diffs-title').innerHTML = online ? `Dificuldade de todos <small>${host ? '(você escolhe)' : '(o líder escolhe)'}</small>` : 'Sua dificuldade';
+  const locked = online && (!host || app.room?.state !== 'lobby');
+  $('#diffs').innerHTML = DIFF_ORDER.map((d) => `<button data-diff="${d}" class="${d === app.diff ? 'sel' : ''}" ${locked ? 'disabled' : ''}>${DIFFS[d].label}<small>${sub[d]}</small></button>`).join('');
 }
 $('#diffs').addEventListener('click', (e) => {
   const b = e.target.closest('[data-diff]');
   if (!b) return;
+  if (app.mode === 'online' && !isHost()) return toast('Só o líder da sala escolhe a dificuldade.');
   if (app.mode === 'online' && app.room?.state !== 'lobby') return;
   app.diff = b.dataset.diff;
   settings.difficulty = app.diff;
@@ -822,7 +1041,6 @@ $('#diffs').addEventListener('click', (e) => {
   renderRoom();
 });
 
-$('#battle-toggle').onchange = (e) => net.send('setBattle', { on: e.target.checked });
 
 $('#btn-ready').onclick = () => {
   const me = myPlayer();
@@ -857,6 +1075,7 @@ $('#btn-leave').onclick = () => {
     show('screen-multi');
   } else goHome();
 };
+$('#btn-prep-leave').onclick = () => $('#btn-leave').onclick();
 
 $('#btn-copy').onclick = async () => {
   const link = `${inviteBase()}${location.pathname}?sala=${app.room.code}`;
@@ -867,6 +1086,270 @@ $('#btn-copy').onclick = async () => {
     toast(link, 6000);
   }
 };
+
+// ================================================================ preparação da banda contra banda
+// O servidor conduz as fases (vote → roulette → teamParts → claim → loading); aqui é só a tela de cada uma.
+const PREP_TITLES = {
+  vote: ['Passo 1', 'Vote na música'],
+  roulette: ['Passo 1', 'Música escolhida'],
+  teamParts: ['Passo 2', 'Instrumentos da banda'],
+  claim: ['Passo 3', 'Escolha seu instrumento'],
+  loading: ['Quase lá', 'Preparando o palco'],
+};
+
+function prepPeople(r, team = null) {
+  return r.prep.roster.map((id) => r.players.find((p) => p.id === id)).filter((p) => p && (!team || p.team === team));
+}
+const bandName = (r, team) => esc(r.bandNames?.[team] || `Banda ${team}`);
+const dotOf = (p) => `<i class="vdot" style="color:${p.color};background:${p.color}" title="${esc(p.name)}"></i>`;
+const songTitle = (id) => {
+  const s = getSong({ id, seed: 0 });
+  return s ? esc(s.title) : 'Música';
+};
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function prepTimerTick() {
+  const el = $('#prep-timer');
+  const pr = app.room?.prep;
+  if (currentScreen() !== 'screen-prep' || !pr) return;
+  const left = Math.max(0, Math.ceil((pr.endsAt - net.serverNow()) / 1000));
+  // na roleta o tempo não importa (ela para sozinha)
+  el.textContent = pr.phase === 'roulette' ? '' : `${left}s`;
+  el.classList.toggle('low', left <= 5);
+}
+setInterval(prepTimerTick, 250);
+
+function renderPrep() {
+  const r = app.room;
+  const pr = r?.prep;
+  if (!pr) return;
+  const me = myPlayer();
+  const [kicker, title] = PREP_TITLES[pr.phase] || ['', ''];
+  $('#prep-kicker').textContent = `${kicker} · ${r.mode === 'bands' ? `Bandas ${r.teamSize}x${r.teamSize}` : ''}`;
+  $('#prep-title').textContent = pr.phase === 'roulette' && pr.candidates.length > 1 ? 'Sorteio da música' : title;
+  const needParts = TEAMS.some((t) => pr.teams[t].needVote);
+  const steps = [['vote', 'Música'], ...(needParts || pr.phase === 'vote' || pr.phase === 'roulette' ? [['teamParts', 'Instrumentos da banda']] : []), ['claim', 'Seu instrumento'], ['loading', 'Começar']];
+  const order = ['vote', 'roulette', 'teamParts', 'claim', 'loading'];
+  const at = order.indexOf(pr.phase);
+  $('#prep-steps').innerHTML = steps
+    .map(([k, label]) => {
+      const i = order.indexOf(k);
+      const on = k === pr.phase || (k === 'vote' && pr.phase === 'roulette');
+      return `<li class="${on ? 'on' : i < at ? 'done' : ''}">${i < at && !on ? '✓ ' : ''}${label}</li>`;
+    })
+    .join('');
+  prepTimerTick();
+
+  // a música já foi escolhida: começa a baixar e avisa o servidor quando terminar
+  if (pr.winner && app.prepLoad !== pr.winner) {
+    const id = pr.winner;
+    app.prepLoad = id;
+    const done = () => app.prepLoad === id && net.send('prepLoaded');
+    if (!getSong({ id, seed: 0 })?.pending) done();
+    else ensureLoaded(id, audio.ensure()).then(done, (err) => toast(`Não deu para baixar a música: ${err.message}`));
+  }
+
+  const body = $('#prep-body');
+  if (pr.phase === 'roulette') return renderRoulette(r, pr, body);
+  app.rouletteKey = null;
+  if (pr.phase === 'vote') body.innerHTML = prepVoteHtml(r, pr, me);
+  else if (pr.phase === 'teamParts') body.innerHTML = prepTeamPartsHtml(r, pr, me);
+  else if (pr.phase === 'claim') body.innerHTML = prepClaimHtml(r, pr, me);
+  else if (pr.phase === 'loading') body.innerHTML = prepLoadingHtml(r, pr);
+}
+
+function prepVoteHtml(r, pr, me) {
+  const people = prepPeople(r);
+  const ids = (pr.songs || []).filter((id) => getSong({ id, seed: 0 }));
+  const voted = people.filter((p) => pr.votes[p.id]).length;
+  const items = ids
+    .map((id) => {
+      const s = getSong({ id, seed: 0 });
+      const voters = people.filter((p) => pr.votes[p.id] === id);
+      const parts = partsOf(s).filter((k) => k !== 'full').map((k) => PART_LABEL[k]).join(', ');
+      const on = app.previewing === id;
+      return `<li data-vote="${esc(id)}" class="${pr.votes[app.myId] === id ? 'sel' : ''}">
+        <span class="st">${esc(s.title)}</span>
+        <span class="vc">${voters.length}<small>${voters.length === 1 ? 'voto' : 'votos'}</small></span>
+        <span class="sa">${esc(s.artist || 'Artista desconhecido')}${parts ? ` · ${parts}` : ''} · ${formatTime(s.duration)}</span>
+        <span class="voters"><button class="btn small play ${on ? 'on' : ''}" data-preview="${esc(id)}" title="Ouvir prévia">${on ? '■ parar' : '▶ ouvir'}</button>${voters.map(dotOf).join('')}</span>
+      </li>`;
+    })
+    .join('');
+  return `<div class="panel">
+    <p class="prep-lead">Clique na música que você quer tocar (dá para trocar o voto até o tempo acabar). <b>A mais votada vence. Se der empate, a roleta sorteia entre as empatadas.</b></p>
+    <ul class="vote-list">${items || '<li class="empty">Carregando as músicas…</li>'}</ul>
+    <p class="prep-note">${voted} de ${people.length} já votaram${me && !pr.votes[me.id] ? ' · falta o seu voto' : ''}.</p>
+  </div>`;
+}
+
+$('#prep-body').addEventListener('click', (e) => {
+  const pv = e.target.closest('[data-preview]');
+  if (pv) return togglePreview({ id: pv.dataset.preview, seed: 0 });
+  const v = e.target.closest('[data-vote]');
+  if (v) return net.send('prepVote', { song: v.dataset.vote });
+  const pick = e.target.closest('[data-pick]');
+  if (pick && !pick.disabled) {
+    const pr = app.room?.prep;
+    const mine = [...(pr?.teams[myPlayer()?.team]?.picks[app.myId] || [])];
+    const k = pick.dataset.pick;
+    const next = mine.includes(k) ? mine.filter((x) => x !== k) : [...mine, k];
+    return net.send('prepPick', { parts: next });
+  }
+  const done = e.target.closest('[data-done]');
+  if (done && !done.disabled) return net.send('prepDone', { done: done.dataset.done === '1' });
+  const claim = e.target.closest('[data-claim]');
+  if (claim && !claim.disabled) net.send('prepClaim', { part: claim.dataset.claim });
+});
+
+/** Roleta: as músicas empatadas passam por baixo do ponteiro e param na sorteada pelo servidor. */
+function renderRoulette(r, pr, body) {
+  const key = `${r.code}:${pr.endsAt}:${pr.winner}`;
+  if (app.rouletteKey === key) return;
+  app.rouletteKey = key;
+  const winner = getSong({ id: pr.winner, seed: 0 });
+  const wTitle = winner ? esc(winner.title) : 'Música';
+  const wArtist = winner?.artist ? esc(winner.artist) : '';
+  const votes = plural(pr.maxVotes, 'voto', 'votos');
+  if (pr.candidates.length < 2) {
+    body.innerHTML = `<div class="panel"><div class="winner-card"><small>A mais votada, com ${votes}</small><b>${wTitle}</b><small>${wArtist}</small></div>
+      <p class="prep-note" style="text-align:center">Agora, os instrumentos…</p></div>`;
+    return;
+  }
+  const why =
+    pr.maxVotes > 0
+      ? `${pr.candidates.length} músicas empataram com ${votes} cada: ${pr.candidates.map(songTitle).join(', ')}.`
+      : 'Ninguém votou, então todas as músicas entraram na roleta.';
+  body.innerHTML = `<div class="panel">
+    <p class="tie-banner">Empate! A roleta decide</p>
+    <p class="prep-lead" style="text-align:center">${why} O sorteio é aleatório.</p>
+    <div class="roulette"><div class="roulette-pointer"></div><div class="roulette-strip" id="roulette-strip"></div></div>
+    <p class="roulette-result" id="roulette-result">Girando…</p>
+  </div>`;
+  // fita com as candidatas repetidas; para na última vez que a sorteada aparece antes do fim
+  const colors = ['#ff2e88', '#22d3ee', '#a855f7', '#ffd21f', '#22d65e', '#ff8a1c', '#2b8cff', '#ff3348'];
+  const cands = pr.candidates;
+  const reps = Math.max(3, Math.ceil(44 / cands.length));
+  const items = [];
+  for (let k = 0; k < reps; k++) cands.forEach((id, i) => items.push({ id, c: colors[i % colors.length] }));
+  let target = items.length - 1 - Math.min(4, cands.length);
+  while (target > 0 && items[target].id !== pr.winner) target--;
+  const strip = $('#roulette-strip');
+  strip.innerHTML = items
+    .map((it, i) => {
+      const s = getSong({ id: it.id, seed: 0 });
+      return `<div class="roulette-item" data-i="${i}" style="--c:${it.c}"><b>${s ? esc(s.title) : '?'}</b><small>${s?.artist ? esc(s.artist) : ''}</small></div>`;
+    })
+    .join('');
+  const STEP = 190; // largura do item (180) + espaço (10)
+  const box = strip.parentElement.clientWidth;
+  const jitter = (Math.random() - 0.5) * 120; // não para sempre no meio exato do cartão
+  const end = box / 2 - (target * STEP + 90 + jitter);
+  const spin = Math.max(0, pr.endsAt - net.serverNow() - 2200); // sobra um tempinho para ver o resultado
+  const reveal = () => {
+    if (app.rouletteKey !== key) return;
+    strip.querySelector(`[data-i="${target}"]`)?.classList.add('won');
+    const res = $('#roulette-result');
+    res.innerHTML = `🎉 Sorteada: <b>${wTitle}</b>${wArtist ? ` <span class="muted">— ${wArtist}</span>` : ''}`;
+    res.classList.add('show');
+  };
+  if (spin < 400) {
+    strip.style.transform = `translateX(${end}px)`;
+    reveal();
+    return;
+  }
+  strip.style.transform = `translateX(${box / 2 - 90}px)`;
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      strip.style.transition = `transform ${spin}ms cubic-bezier(0.1, 0.7, 0.1, 1)`;
+      strip.style.transform = `translateX(${end}px)`;
+    }),
+  );
+  setTimeout(reveal, spin + 50);
+}
+
+function prepTeamPartsHtml(r, pr, me) {
+  const t = pr.teams[me?.team];
+  const rival = TEAMS.find((x) => x !== me?.team);
+  if (!t?.needVote) return `<div class="panel"><p class="prep-lead">A sua banda já tem os instrumentos. Esperando a ${bandName(r, rival)} escolher os dela…</p></div>`;
+  const mates = prepPeople(r, me.team);
+  const mine = t.picks[app.myId] || [];
+  const full = mine.length >= t.slots;
+  const cards = pr.parts
+    .map((k) => {
+      const who = mates.filter((p) => (t.picks[p.id] || []).includes(k));
+      const sel = mine.includes(k);
+      return `<button class="part-card ${sel ? 'sel' : ''}" data-pick="${k}" ${!sel && full ? 'disabled' : ''}>${PART_LABEL[k]}
+        <small>${plural(who.length, 'voto', 'votos')}</small><span class="who">${who.map(dotOf).join('')}</span></button>`;
+    })
+    .join('');
+  const doneMe = !!pr.done[app.myId];
+  const status = mates.map((p) => `${dotOf(p)} ${esc(p.name)}${p.id === app.myId ? ' (você)' : ''}: ${pr.done[p.id] ? '✓ confirmou' : `${(t.picks[p.id] || []).length}/${t.slots}`}`).join(' · ');
+  const song = getSong(r.song);
+  return `<div class="panel" style="--band:${BAND_COLORS[me.team]}">
+    <p class="prep-lead">${song ? `<b>${esc(song.title)}</b> tem ${pr.parts.length} instrumentos` : 'A música tem mais instrumentos'} e a <b>${bandName(r, me.team)}</b> tem ${plural(mates.length, 'pessoa', 'pessoas')}.
+      Marque os <b>${t.slots}</b> que você quer que a banda toque. Os mais marcados pela banda ficam (empate: sorteio).</p>
+    <div class="part-grid">${cards}</div>
+    <div class="prep-actions">
+      <button class="btn ${doneMe ? 'ready-on' : 'primary'}" data-done="${doneMe ? '0' : '1'}" ${!doneMe && mine.length !== t.slots ? 'disabled' : ''}>${doneMe ? '✓ Confirmado (clique para mudar)' : `Confirmar (${mine.length}/${t.slots})`}</button>
+    </div>
+    <p class="prep-note">${status}</p>
+    <p class="prep-note">A ${bandName(r, rival)} está escolhendo os instrumentos dela ao mesmo tempo.</p>
+  </div>`;
+}
+
+function prepClaimHtml(r, pr, me) {
+  const t = pr.teams[me?.team];
+  if (!t) return '';
+  const mates = prepPeople(r, me.team);
+  const mineK = pr.claims[app.myId];
+  const cards = t.set
+    .map((k) => {
+      const who = mates.filter((p) => pr.claims[p.id] === k);
+      const other = who.find((p) => p.id !== app.myId);
+      const sel = mineK === k;
+      const off = !sel && t.exclusive && !!other;
+      return `<button class="part-card ${sel ? 'sel' : ''}" data-claim="${k}" ${off ? 'disabled' : ''}>${PART_LABEL[k]}
+        <small>${sel ? 'é seu!' : other ? `${esc(other.name)} pegou` : 'livre'}</small><span class="who">${who.map(dotOf).join('')}</span></button>`;
+    })
+    .join('');
+  const setText = t.set.map((k) => PART_LABEL[k]).join(', ');
+  const why = t.needVote ? `A banda escolheu: <b>${setText}</b>${t.tieBroken ? ' (com desempate por sorteio)' : ''}.` : `A banda toca <b>${setText}</b>.`;
+  const rule = t.exclusive
+    ? 'Pegue o seu: <b>quem clicar primeiro fica com ele</b> (dá para trocar por um que estiver livre).'
+    : 'A música tem menos instrumentos do que gente na banda, então dá para repetir.';
+  return `<div class="panel">
+    <p class="prep-lead">${why} ${rule} Quem não escolher até o fim do tempo recebe um dos que sobraram.</p>
+    <div class="part-grid">${cards}</div>
+  </div>
+  ${prepLineupHtml(r, pr, false)}`;
+}
+
+/** As duas bandas com o instrumento de cada um (e, na espera final, quem já baixou a música). */
+function prepLineupHtml(r, pr, loading) {
+  const me = myPlayer();
+  return `<div class="prep-bands">${TEAMS.map((team) => {
+    const people = prepPeople(r, team);
+    const t = pr.teams[team];
+    const head = `<div class="band-head"><span class="band-dot"></span><b>${bandName(r, team)}</b>${me?.team === team ? '<span class="badge">sua banda</span>' : ''}</div>`;
+    const rows = people
+      .map((p) => {
+        const inst = pr.claims[p.id] ? `<span class="badge inst">${PART_LABEL[pr.claims[p.id]]}</span>` : '<span class="badge">escolhendo…</span>';
+        const dl = loading ? `<span class="badge ${pr.loaded[p.id] ? 'ready' : ''}">${pr.loaded[p.id] ? '✓ pronto' : 'baixando…'}</span>` : '';
+        return `<li>${dotOf(p)}<span class="pname">${esc(p.name)}${p.id === app.myId ? ' <span class="muted">(você)</span>' : ''}</span>${inst}${dl}</li>`;
+      })
+      .join('');
+    const set = !loading && t.set.length ? `<p class="prep-note">Instrumentos: ${t.set.map((k) => PART_LABEL[k]).join(', ')}</p>` : '';
+    return `<div class="band ${me?.team === team ? 'mine' : ''}" style="--band:${BAND_COLORS[team]}">${head}<ul>${rows}</ul>${set}</div>`;
+  }).join('')}</div>`;
+}
+
+function prepLoadingHtml(r, pr) {
+  const song = getSong(r.song);
+  return `<div class="panel"><div class="winner-card"><small>Vai tocar</small><b>${song ? esc(song.title) : ''}</b><small>${song?.artist ? esc(song.artist) : ''}</small></div>
+    <p class="prep-note" style="text-align:center">Esperando todo mundo terminar de baixar a música. A partida começa sozinha.</p></div>
+    ${prepLineupHtml(r, pr, true)}`;
+}
 
 // ================================================================ modo carreira
 const available = (id) => !!libraryMeta(id);
@@ -1166,7 +1649,7 @@ async function startOnline(m) {
   const bands = m.mode === 'bands' ? { myTeam: me.team, names: m.bandNames || {} } : null;
   const ctx = audio.ensure();
   const delay = (m.startAt - net.offset - Date.now()) / 1000;
-  launchGame({ song, chart, part, mode: 'online', opponents, battle: m.battle, bands, startCtx: ctx.currentTime + delay });
+  launchGame({ song, chart, part, mode: 'online', opponents, battle: false, bands, startCtx: ctx.currentTime + delay });
 }
 
 function onGameFinish(stats, song) {
@@ -1343,7 +1826,7 @@ function showOnlineResults(m) {
     $('#pause').classList.add('hidden');
     const rows = m.ranking.map((r) => ({ ...r, me: r.id === app.myId }));
     const inst = partsOf(song).length > 1;
-    const extra = m.battle ? ' · Modo Batalha' : '';
+    const extra = '';
     $('#career-news').classList.add('hidden');
     if (m.mode === 'bands' && m.bands?.length) {
       const myTeam = rows.find((r) => r.me)?.team;

@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#07040c">
+  <meta name="description" content="Band Hero — jogo de ritmo no navegador. Carreira, treino e multiplayer online com amigos.">
+  <title>Band Hero</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <!-- adicionado à tela de início do celular, o jogo abre em tela cheia (no iPhone é o único jeito) -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Band Hero">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=Metal+Mania&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="stage-bg" aria-hidden="true"><div class="grid"></div><div class="glow"></div></div>
+
+  <!-- MENU PRINCIPAL -->
+  <section id="screen-home" class="screen active">
+    <button class="fs-corner" data-fs="icon" aria-label="Tela cheia" title="Tela cheia"><svg class="fs-in" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg><svg class="fs-out" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg></button>
+    <header class="logo">
+      <h1><img class="logo-img" src="img/logo.svg" alt="Band Hero" width="780" height="442" draggable="false"></h1>
+      <p class="tagline">Toque alto. Toque sujo. Derrube seus amigos.</p>
+    </header>
+    <p class="online-pill hidden" data-online aria-live="polite"></p>
+
+    <nav id="main-menu" class="main-menu" aria-label="Menu principal">
+      <button class="menu-item" data-go="career">
+        <span class="mi-title">Modo Carreira</span>
+        <span class="mi-sub">Suba de etapa em etapa até o maior palco</span>
+      </button>
+      <button class="menu-item" data-go="practice">
+        <span class="mi-title">Treino</span>
+        <span class="mi-sub">Qualquer música, sozinho, quantas vezes quiser</span>
+      </button>
+      <button class="menu-item" data-go="multi">
+        <span class="mi-title">Multiplayer</span>
+        <span class="mi-sub">Individual ou banda contra banda, em sala aberta ou fechada</span>
+      </button>
+      <button class="menu-item" data-go="settings">
+        <span class="mi-title">Configurações</span>
+        <span class="mi-sub">Nome, teclas, volume e atraso do áudio</span>
+      </button>
+    </nav>
+
+    <p class="profile-line">Tocando como <span id="home-name" class="pname-chip"></span></p>
+    <nav class="home-links">
+      <button id="btn-help" class="link">Como jogar</button>
+    </nav>
+    <p class="hint menu-keys">Use ↑ ↓ e Enter para escolher, Esc para voltar.</p>
+    <p id="lan-hint" class="hint lan-hint"></p>
+  </section>
+
+  <!-- MODO CARREIRA -->
+  <section id="screen-career" class="screen">
+    <header class="screen-head">
+      <button class="btn ghost small" data-back>← Menu</button>
+      <div class="screen-title">
+        <span class="kicker">Modo Carreira</span>
+        <h2 id="career-name">Carreira</h2>
+      </div>
+      <div id="career-total" class="career-total"></div>
+    </header>
+    <div class="career-wrap">
+      <div class="panel career-diff-box">
+        <h2>Dificuldade da carreira</h2>
+        <div id="career-diffs" class="seg career-diffs"></div>
+        <p class="hint" id="career-rule"></p>
+      </div>
+      <div class="career-grid">
+        <div id="career-tiers" class="career-tiers"></div>
+        <div class="panel career-side">
+          <div id="career-detail"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- MULTIPLAYER -->
+  <section id="screen-multi" class="screen">
+    <header class="screen-head">
+      <button class="btn ghost small" data-back>← Menu</button>
+      <div class="screen-title">
+        <span class="kicker">Jogue com os amigos</span>
+        <h2>Multiplayer</h2>
+      </div>
+      <div class="online-pill hidden" data-online></div>
+    </header>
+    <div class="panel create-panel">
+      <h2>Criar sala</h2>
+      <div class="create-opts">
+        <div class="field">
+          <span>Tipo de sala</span>
+          <div id="multi-vis" class="seg seg2">
+            <button data-vis="public">🔓 Aberta<small>aparece na lista para todo mundo</small></button>
+            <button data-vis="private">🔒 Fechada<small>só entra quem tem o código</small></button>
+          </div>
+        </div>
+        <label class="field" id="room-name-field">
+          <span>Nome da sala</span>
+          <input id="room-name" maxlength="28" placeholder="Ex.: Rock da galera" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+    </div>
+    <div class="multi-grid">
+      <div class="panel mode-card">
+        <div class="mode-icon" aria-hidden="true">⚔️</div>
+        <h2>Individual</h2>
+        <p>Todo mundo contra todo mundo, de 2 a 8 vilões. O líder (quem cria a sala) escolhe a música e o instrumento, que é o mesmo para todos; cada um escolhe a sua dificuldade. Quem fizer mais pontos vence.</p>
+        <button id="btn-create-ffa" class="btn primary big">Criar sala individual</button>
+      </div>
+      <div class="panel mode-card">
+        <div class="mode-icon" aria-hidden="true">🥁</div>
+        <h2>Banda contra banda</h2>
+        <p>Duas bandas se enfrentam na mesma música. Quando todos dão pronto, vocês votam na música (empate vai para a roleta), a banda escolhe os instrumentos e cada um pega o seu. Vence a banda que somar mais pontos.</p>
+        <div class="field">
+          <span>Formato</span>
+          <div id="multi-format" class="seg seg3">
+            <button data-size="2">2x2<small>4 pessoas</small></button>
+            <button data-size="3">3x3<small>6 pessoas</small></button>
+            <button data-size="4">4x4<small>8 pessoas</small></button>
+          </div>
+        </div>
+        <button id="btn-create-bands" class="btn primary big">Criar sala de bandas</button>
+      </div>
+    </div>
+    <div class="multi-grid multi-bottom">
+      <div class="panel rooms-panel">
+        <h2>Salas abertas <small id="rooms-count"></small></h2>
+        <ul id="room-list" class="room-list"></ul>
+      </div>
+      <div class="panel join-panel">
+        <h2>Entrar com código</h2>
+        <div class="join-row">
+          <input id="join-code" maxlength="4" placeholder="CÓDIGO" autocomplete="off" spellcheck="false">
+          <button id="btn-join" class="btn">Entrar</button>
+        </div>
+        <p class="hint">Digite o código de 4 letras que o líder mandou. Serve para salas abertas e fechadas (as fechadas não aparecem na lista).</p>
+      </div>
+    </div>
+    <p class="profile-line">Você entra como <span class="pname-chip" data-name></span> <button class="link" data-profile>mudar</button></p>
+  </section>
+
+  <!-- SALA (treino e online) -->
+  <section id="screen-room" class="screen">
+    <header class="room-head">
+      <button id="btn-leave" class="btn ghost small">← Sair</button>
+      <div class="room-code-box online-only">
+        <span class="label" id="room-kind">Sala</span>
+        <strong id="room-code">----</strong>
+        <button id="btn-copy" class="btn small">Copiar convite</button>
+      </div>
+      <div class="room-title solo-only">Treino</div>
+      <button id="btn-settings-2" class="btn ghost small">Configurações</button>
+    </header>
+
+    <div class="room-grid">
+      <div class="panel col-players">
+        <h2><span class="online-only ffa-only">Vilões</span><span class="bands-only">Bandas</span><span class="solo-only">Você</span> <small id="player-count"></small></h2>
+        <div id="format-box" class="format-box bands-only">
+          <span class="label">Formato</span>
+          <div id="room-format" class="seg seg3"></div>
+        </div>
+        <ul id="players" class="players ffa-only"></ul>
+        <div id="bands" class="bands bands-only"></div>
+        <div id="battle-box" class="battle-box online-only">
+          <label class="switch"><input type="checkbox" id="battle-toggle"><span></span></label>
+          <div>
+            <strong>Modo Batalha</strong>
+            <p id="battle-desc">Ativar o Poder Vilão lança um ataque em quem está na liderança: Névoa, Tremor, Turbo ou Espelho. Se a plateia te vaiar até zerar, você é eliminado.</p>
+          </div>
+        </div>
+        <p class="hint solo-only">Treine à vontade: seus recordes ficam salvos neste navegador. A plateia só te expulsa se você deixar (veja as configurações).</p>
+        <p class="hint online-only" id="share-hint">Mande o código ou o convite para seus amigos.</p>
+      </div>
+
+      <div class="panel col-songs">
+        <div class="ffa-only">
+          <h2>Música <small id="song-host-hint"></small></h2>
+          <ul id="songs" class="songs"></ul>
+        </div>
+        <div class="bands-only band-howto">
+          <h2>Como funciona</h2>
+          <ol>
+            <li><b>Todo mundo dá pronto</b> (as duas bandas com o mesmo número de pessoas).</li>
+            <li><b>Votação da música:</b> cada um vota numa. A mais votada vence; se der empate, a roleta sorteia entre as empatadas.</li>
+            <li><b>Instrumentos da banda</b> (2x2 e 3x3): cada um marca os que quer, e os mais marcados ficam. No 4x4 a banda toca todos.</li>
+            <li><b>Seu instrumento:</b> cada um pega um dos instrumentos da banda. Quem clicar primeiro fica com ele.</li>
+          </ol>
+          <p class="hint">A Geral não entra na banda contra banda: cada um toca um instrumento de verdade.</p>
+        </div>
+        <p class="hint admin-only"><a class="link" href="admin" target="_blank">Enviar ou editar músicas no painel do admin ↗</a></p>
+      </div>
+
+      <div class="panel col-me">
+        <div id="parts-box" class="hidden">
+          <h2 id="parts-title">Seu instrumento</h2>
+          <div id="parts" class="seg"></div>
+        </div>
+        <h2>Sua dificuldade</h2>
+        <div id="diffs" class="seg"></div>
+        <div id="song-info" class="song-info"></div>
+        <button id="btn-ready" class="btn big online-only">Estou pronto!</button>
+        <button id="btn-start" class="btn primary big">Começar!</button>
+        <p id="start-hint" class="hint"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- PREPARAÇÃO DA BANDA CONTRA BANDA -->
+  <section id="screen-prep" class="screen">
+    <header class="screen-head">
+      <button id="btn-prep-leave" class="btn ghost small">← Sair</button>
+      <div class="screen-title">
+        <span class="kicker" id="prep-kicker">Preparação da partida</span>
+        <h2 id="prep-title">Votação</h2>
+      </div>
+      <div id="prep-timer" class="prep-timer"></div>
+    </header>
+    <ol id="prep-steps" class="prep-steps"></ol>
+    <div id="prep-body" class="prep-body"></div>
+  </section>
+
+  <!-- JOGO -->
+  <section id="screen-game" class="screen">
+    <canvas id="game3d" aria-hidden="true"></canvas>
+    <canvas id="game"></canvas>
+    <button id="touch-power" class="touch-power" aria-label="Ativar Poder Vilão">⚡</button>
+    <div id="pause" class="overlay hidden">
+      <div class="panel pause-panel">
+        <h2 id="pause-title">Pausado</h2>
+        <button id="btn-resume" class="btn primary big">Continuar</button>
+        <button id="btn-restart" class="btn solo-only">Recomeçar</button>
+        <button class="btn" data-fs="text">Tela cheia</button>
+        <button id="btn-quit" class="btn ghost">Sair da partida</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- RESULTADOS -->
+  <section id="screen-results" class="screen">
+    <div class="results-wrap">
+      <h2 class="results-title" id="results-title">Resultado</h2>
+      <p class="results-song" id="results-song"></p>
+      <ul id="career-news" class="career-news hidden"></ul>
+      <div id="results-body"></div>
+      <div class="results-actions">
+        <button id="btn-encore" class="btn primary big hidden">Tocar o bis!</button>
+        <button id="btn-again" class="btn primary big">Jogar de novo</button>
+        <button id="btn-back-room" class="btn">Voltar à sala</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- CONFIGURAÇÕES -->
+  <div id="modal-settings" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="panel modal-panel">
+      <button class="modal-close" data-close>×</button>
+      <h2 id="settings-title">Configurações</h2>
+      <label class="field">
+        <span>Seu nome de vilão</span>
+        <input id="name" maxlength="16" autocomplete="off" placeholder="Ex.: Dr. Distorção">
+      </label>
+      <div class="field">
+        <span>Sua cor</span>
+        <div id="colors" class="colors"></div>
+      </div>
+      <div class="field">
+        <span>Teclas (verde, vermelho, amarelo, azul, laranja)</span>
+        <div id="key-binds" class="key-binds"></div>
+        <div class="presets">
+          <button class="btn small" data-preset="asdfg">A S D F G</button>
+          <button class="btn small" data-preset="dfjkl">D F J K L</button>
+          <button class="btn small" data-preset="f1f5">F1 – F5</button>
+          <button class="btn small" data-preset="nums">1 – 5</button>
+        </div>
+      </div>
+      <div class="field">
+        <span>Poder Vilão</span>
+        <div class="key-binds"><button id="power-key" class="keycap wide"></button></div>
+      </div>
+      <label class="field">
+        <span>Velocidade das notas: <b id="speed-val"></b></span>
+        <input id="speed" type="range" min="0.6" max="2" step="0.1">
+      </label>
+      <div class="field">
+        <span>Gráficos</span>
+        <div id="graphics" class="seg seg2">
+          <button type="button" data-gfx="high">Alto<small>pista e palco em 3D</small></button>
+          <button type="button" data-gfx="light">Leve<small>para aparelhos mais fracos</small></button>
+        </div>
+        <p id="gfx-hint" class="hint"></p>
+      </div>
+      <div class="field" id="fs-field">
+        <span>Tela cheia</span>
+        <div class="fs-row">
+          <button type="button" class="btn small" data-fs="text">Tela cheia</button>
+          <label class="check"><input type="checkbox" id="fs-auto"> Entrar em tela cheia ao começar uma partida</label>
+        </div>
+        <p id="fs-hint" class="hint"></p>
+      </div>
+      <label class="field">
+        <span>Volume: <b id="vol-val"></b></span>
+        <input id="volume" type="range" min="0" max="1" step="0.05">
+      </label>
+      <div class="field">
+        <span>Atraso de áudio/teclado: <b id="offset-val"></b></span>
+        <input id="offset" type="range" min="-200" max="200" step="5">
+        <div class="calib-row">
+          <button id="btn-calib" class="btn small">Calibrar automaticamente</button>
+          <span id="calib-status" class="hint"></span>
+        </div>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="nofail"> Sem falha no Treino (a plateia não te expulsa). Na carreira a plateia sempre pode te vaiar.
+      </label>
+      <div class="modal-actions">
+        <button id="btn-reset-settings" class="btn ghost small">Restaurar padrão</button>
+        <button class="btn primary" data-close>Pronto</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- AJUDA -->
+  <div id="modal-help" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
+    <div class="panel modal-panel help">
+      <button class="modal-close" data-close>×</button>
+      <h2 id="help-title">Como jogar</h2>
+      <ul class="help-list">
+        <li><b>Notas descem pela pista.</b> Aperte a tecla da cor certa quando a nota passar pelo botão colorido lá embaixo. Padrão: <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> <kbd>F</kbd> <kbd>G</kbd>.</li>
+        <li><b>Notas longas:</b> segure a tecla até o rastro acabar para ganhar pontos extras.</li>
+        <li><b>Combo:</b> a cada 10 acertos seguidos o multiplicador sobe, até x4. Errar ou apertar à toa zera o combo, corta o seu instrumento e a plateia vaia.</li>
+        <li><b>Poder Vilão:</b> notas brancas com brilho roxo formam frases especiais. Acerte a frase inteira para encher 25% do medidor. Com 50% ou mais, aperte <kbd>Espaço</kbd>: pontos em dobro (até x8).</li>
+        <li><b>Modo Carreira:</b> as músicas são divididas em etapas, cada uma num palco. Passe nas músicas da etapa para liberar o <b>bis</b>, e passe no bis para abrir a próxima etapa. Se a plateia te vaiar até zerar, a música não conta. O progresso é guardado por dificuldade.</li>
+        <li><b>Treino:</b> escolha qualquer música e toque sozinho. Seus recordes ficam salvos neste navegador.</li>
+        <li><b>Instrumentos:</b> nas músicas enviadas com faixas separadas, escolha a pista <b>Geral</b> (a música toda) ou guitarra, baixo, teclado ou bateria. Na bateria, cada cor é uma peça: bumbo, caixa, chimbal, tons e pratos. O seu instrumento toca um pouco mais alto que os outros e, se você errar, some só ele.</li>
+        <li><b>Sala aberta:</b> crie uma sala, mande o código e escolham a música. Todo mundo contra todo mundo, de 2 a 8 vilões.</li>
+        <li><b>Banda contra banda:</b> duas bandas de 2, 3 ou 4 pessoas. Cada um da banda toca um instrumento diferente, e vence a banda que somar mais pontos. Quando um colega erra, o instrumento dele some do som da banda.</li>
+        <li><b>Modo Batalha:</b> o Poder Vilão também dispara um ataque em quem está na frente (na banda contra banda, em quem lidera a banda rival): 🌫️ Névoa, 💥 Tremor, ⚡ Turbo ou 🪞 Espelho. Quem zerar a plateia é eliminado.</li>
+        <li><b>Celular/tablet:</b> toque na parte de baixo da pista, em cima de cada cor. O botão ⚡ ativa o Poder Vilão.</li>
+        <li><b>Tela cheia:</b> use o botão no canto do menu, o da pausa ou as configurações (lá dá para entrar sozinho ao começar cada partida). No iPhone, adicione o jogo à Tela de Início pelo botão Compartilhar.</li>
+        <li><b>Som fora de sincronia?</b> Use “Calibrar automaticamente” nas configurações (fones Bluetooth costumam atrasar).</li>
+      </ul>
+      <div class="modal-actions"><button class="btn primary" data-close>Bora tocar</button></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

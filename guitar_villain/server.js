@@ -2,8 +2,10 @@
 /**
  * Band Hero — servidor
  * Serve os arquivos do jogo (pasta public/) e cuida do multiplayer via WebSocket (/ws):
- * salas com código (todos contra todos ou banda contra banda), sincronização de relógio,
- * início simultâneo, placar ao vivo, ataques do Modo Batalha e resultado final.
+ * salas com nome, todas na lista do multiplayer: abertas (qualquer um entra) ou fechadas (só entra com o código),
+ * no modo Battle Royale (todos contra todos) ou banda contra banda (com votação da música e escolha dos instrumentos),
+ * sincronização de relógio,
+ * início simultâneo, placar ao vivo e resultado final.
  * Também guarda as músicas enviadas pelo admin e a configuração do Modo Carreira.
  */
 const http = require('http');
@@ -28,8 +30,10 @@ const ATTACKS = ['nevoa', 'tremor', 'turbo', 'espelho'];
 const TEAMS = ['A', 'B'];
 const TEAM_SIZES = [2, 3, 4];
 const BAND_NAMES = { A: 'Banda Vermelha', B: 'Banda Azul' };
-// instrumento de quem entra numa banda sem ter escolhido: primeiro os instrumentos "de verdade"
-const BAND_PART_ORDER = ['guitar', 'bass', 'drums', 'keys', 'full'];
+// Preparação da banda contra banda (ms): votação da música, roleta/resultado, instrumentos da banda,
+// quem toca o quê e a espera até todo mundo ter baixado a música
+const PREP_MS = { vote: 25000, roulette: 7000, reveal: 3500, teamParts: 20000, claim: 20000, claimGrace: 2000, loading: 45000 };
+const ROOM_NAME_MAX = 28;
 // Músicas enviadas (MP3 + análise feita no navegador de quem enviou)
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 const MAX_MP3_BYTES = 30 * 1024 * 1024; // por faixa
@@ -204,10 +208,15 @@ function setRoomSong(room, song) {
   broadcast(room, snapshot(room));
 }
 
-/** Instrumento de quem não escolheu (ou escolheu um que a música não tem): Geral, senão guitarra; na banda, guitarra primeiro. */
-function defaultPart(parts, bands = false) {
-  if (bands) return BAND_PART_ORDER.find((k) => parts.includes(k)) || parts[0];
+/** Instrumento padrão de uma música (o líder ainda não escolheu, ou escolheu um que ela não tem): Geral, senão guitarra. */
+function defaultPart(parts) {
   return ['full', 'guitar'].find((k) => parts.includes(k)) || parts[0];
+}
+
+/** Instrumentos da banda contra banda: os da música, sem a Geral (só sobra a Geral se a música não tiver outro). */
+function bandParts(song) {
+  const parts = songParts(song).filter((k) => k !== 'full');
+  return parts.length ? parts : songParts(song);
 }
 
 // ---------------------------------------------------------------- bandas
@@ -215,41 +224,15 @@ function bandMembers(room, team) {
   return [...room.players.values()].filter((p) => p.team === team);
 }
 
-/** Na banda, cada um toca um instrumento diferente, desde que a música tenha instrumentos para todos. */
-function bandUnique(room, team) {
-  return room.mode === 'bands' && songParts(room.song).length >= bandMembers(room, team).length;
-}
-
-/** Quem da banda já toca esse instrumento (null se ninguém, ou se a música não tem instrumentos para todos). */
-function instrumentOwner(room, player, instrument) {
-  if (room.mode !== 'bands' || !bandUnique(room, player.team)) return null;
-  return bandMembers(room, player.team).find((p) => p !== player && p.instrument === instrument) || null;
-}
-
 /**
- * Ajusta o instrumento de todos: o que a música não tem vira o padrão; na banda, quem escolheu
- * o mesmo de um colega que chegou antes passa para um instrumento livre.
+ * Battle Royale: o líder escolhe um instrumento e todo mundo toca o mesmo (se a música não tem, vira o padrão).
+ * Banda contra banda: os instrumentos só são escolhidos na preparação da partida.
  */
 function fixInstruments(room) {
+  if (room.mode === 'bands') return;
   const parts = songParts(room.song);
-  const bands = room.mode === 'bands';
-  for (const p of room.players.values()) if (!parts.includes(p.instrument)) p.instrument = defaultPart(parts, bands);
-  if (!bands) return;
-  for (const team of TEAMS) {
-    if (!bandUnique(room, team)) continue;
-    const used = new Set();
-    const clash = [];
-    for (const p of bandMembers(room, team)) {
-      if (used.has(p.instrument)) clash.push(p);
-      else used.add(p.instrument);
-    }
-    for (const p of clash) {
-      const free = BAND_PART_ORDER.find((k) => parts.includes(k) && !used.has(k));
-      if (!free) continue;
-      p.instrument = free;
-      used.add(free);
-    }
-  }
+  if (!parts.includes(room.instrument)) room.instrument = defaultPart(parts);
+  for (const p of room.players.values()) p.instrument = room.instrument;
 }
 
 /** Quantas pessoas cabem na sala. */
@@ -407,7 +390,7 @@ async function handleUpload(req, res) {
     fs.renameSync(`${jsonPath}.tmp`, jsonPath);
     library.set(id, summary(id, analysis));
     // salas que estavam sem música (o servidor não tinha nenhuma) ficam com esta
-    for (const room of rooms.values()) if (!room.song && room.state === 'lobby') setRoomSong(room, { id, seed: 0 });
+    for (const room of rooms.values()) if (room.mode !== 'bands' && !room.song && room.state === 'lobby') setRoomSong(room, { id, seed: 0 });
     const parts = Object.keys(analysis.parts).join(', ');
     console.log(`   🎵 Música nova: ${analysis.title}${analysis.artist ? ` — ${analysis.artist}` : ''} (${id}; ${parts})`);
     sendJson(res, 200, { song: publicSummary(library.get(id)), replaced });
@@ -427,7 +410,7 @@ async function handleSongAdmin(req, res, id) {
     for (const f of files) fs.rm(path.join(UPLOAD_DIR, f), { force: true }, () => {});
     // salas que estavam com essa música passam para a mais nova que sobrou (ou ficam sem música)
     for (const room of rooms.values()) {
-      if (room.song?.id === id && room.state === 'lobby') setRoomSong(room, defaultSong());
+      if (room.mode !== 'bands' && room.song?.id === id && room.state === 'lobby') setRoomSong(room, defaultSong());
     }
     console.log(`   🗑  Música apagada: ${id}`);
     return sendJson(res, 200, { ok: true });
@@ -685,9 +668,14 @@ function snapshot(room) {
   return {
     type: 'room',
     code: room.code,
+    name: room.name,
+    difficulty: room.difficulty,
+    visibility: room.visibility,
     hostId: room.hostId,
     state: room.state,
     song: room.song,
+    instrument: room.instrument,
+    prep: prepView(room),
     battle: room.battle,
     mode: room.mode,
     teamSize: room.teamSize,
@@ -712,16 +700,28 @@ function freshLive() {
 
 // ---------------------------------------------------------------- salas
 function createRoom(player, opts = {}) {
+  const mode = opts.mode === 'bands' ? 'bands' : 'ffa'; // ffa = Battle Royale (todos contra todos)
+  const visibility = opts.visibility === 'private' ? 'private' : 'public';
   const room = {
     code: makeCode(),
+    // aberta: aparece na lista do multiplayer com este nome; fechada: só entra quem tem o código
+    visibility,
+    name: cleanText(opts.name, ROOM_NAME_MAX) || `Sala de ${player.name}`,
+    // id da sala na lista (o código de uma sala fechada não pode aparecer nela)
+    listId: crypto.randomBytes(6).toString('hex'),
+    // o líder escolhe a dificuldade de todo mundo (começa com a dele)
+    difficulty: DIFFICULTIES.includes(player.difficulty) ? player.difficulty : 'medium',
     hostId: player.id,
     players: new Map(),
-    state: 'lobby',
-    song: defaultSong(), // null = o servidor ainda não tem músicas
-    mode: opts.mode === 'bands' ? 'bands' : 'ffa', // ffa = todos contra todos
+    state: 'lobby', // lobby | prep (preparação da banda contra banda) | playing
+    // na banda contra banda a música é votada na preparação; null = nenhuma (ou o servidor ainda não tem músicas)
+    song: mode === 'bands' ? null : defaultSong(),
+    instrument: null, // Battle Royale: o instrumento que o líder escolheu para todo mundo
+    mode,
     teamSize: TEAM_SIZES.includes(Number(opts.teamSize)) ? Number(opts.teamSize) : 2,
     battle: false,
     roster: [],
+    prep: null,
     startAt: 0,
     endTimer: null,
   };
@@ -739,11 +739,13 @@ function joinRoom(room, player) {
     player.team = b < a ? 'B' : 'A';
   }
   player.ready = false;
+  player.difficulty = room.difficulty;
   player.live = freshLive();
   player.final = null;
   room.players.set(player.id, player);
   fixInstruments(room);
   broadcast(room, snapshot(room));
+  scheduleRoomList();
 }
 
 function leaveRoom(player) {
@@ -752,23 +754,28 @@ function leaveRoom(player) {
   room.players.delete(player.id);
   player.room = null;
   room.roster = room.roster.filter((id) => id !== player.id);
+  scheduleRoomList();
   if (room.players.size === 0) {
     clearTimeout(room.endTimer);
+    clearTimeout(room.prep?.timer);
     rooms.delete(room.code);
     return;
   }
   if (room.hostId === player.id) room.hostId = room.players.keys().next().value;
   broadcast(room, { type: 'feed', kind: 'left', name: player.name });
   if (room.state === 'playing') maybeFinish(room);
+  else if (room.state === 'prep' && room.prep.roster.includes(player.id)) cancelPrep(room, `${player.name} saiu da sala: a preparação foi cancelada. Todo mundo precisa dar pronto de novo.`);
   else fixInstruments(room);
   broadcast(room, snapshot(room));
+  maybeStartPrep(room);
 }
 
-function startGame(room, duration) {
+function startGame(room, duration, rosterIds = [...room.players.keys()]) {
   room.state = 'playing';
-  room.roster = [...room.players.keys()];
+  room.roster = rosterIds.filter((id) => room.players.has(id));
   room.startAt = Date.now() + START_DELAY_MS;
-  for (const p of room.players.values()) {
+  const playing = room.roster.map((id) => room.players.get(id));
+  for (const p of playing) {
     p.live = freshLive();
     p.final = null;
     p.lastAttack = 0;
@@ -780,12 +787,13 @@ function startGame(room, duration) {
     battle: room.battle,
     mode: room.mode,
     bandNames: BAND_NAMES,
-    roster: [...room.players.values()].map((p) => ({ id: p.id, name: p.name, color: p.color, difficulty: p.difficulty, instrument: p.instrument, team: p.team })),
+    roster: playing.map((p) => ({ id: p.id, name: p.name, color: p.color, difficulty: p.difficulty, instrument: p.instrument, team: p.team })),
   });
   broadcast(room, snapshot(room));
   clearTimeout(room.endTimer);
   room.endTimer = setTimeout(() => finishGame(room), START_DELAY_MS + duration * 1000 + 15000);
   scheduleOnline();
+  scheduleRoomList();
 }
 
 function maybeFinish(room) {
@@ -811,7 +819,7 @@ function finishGame(room) {
   });
   const msg = { type: 'results', ranking, battle: room.battle, song: room.song, mode: room.mode };
   if (room.mode === 'bands') {
-    // placar de cada banda = soma dos pontos; no Modo Batalha, a banda que teve todo mundo eliminado perde
+    // placar de cada banda = soma dos pontos
     const bands = TEAMS.map((team) => {
       const ms = ranking.filter((r) => r.team === team);
       return { team, name: BAND_NAMES[team], score: ms.reduce((a, r) => a + r.score, 0), size: ms.length, out: room.battle && ms.length > 0 && ms.every((r) => r.eliminated) };
@@ -826,10 +834,313 @@ function finishGame(room) {
   room.state = 'lobby';
   room.roster = [];
   scheduleOnline();
+  scheduleRoomList();
   for (const p of room.players.values()) p.ready = false;
   // a música foi apagada durante a partida: passa para a mais nova que sobrou
-  if (room.song && !library.has(room.song.id)) setRoomSong(room, defaultSong());
+  if (room.mode !== 'bands' && room.song && !library.has(room.song.id)) setRoomSong(room, defaultSong());
   else broadcast(room, snapshot(room));
+}
+
+// ---------------------------------------------------------------- preparação da banda contra banda
+// Quando todo mundo da sala dá pronto (e as bandas estão do mesmo tamanho), começa a preparação:
+//   1. vote: cada um vota numa música; a mais votada vence. Empate (ou ninguém votou): sorteio na roleta.
+//   2. roulette: mostra o resultado (com a roleta girando, se teve empate).
+//   3. teamParts: só se a música tem mais instrumentos do que gente na banda (2x2 e 3x3): cada um marca
+//      os instrumentos que quer que a banda toque; os mais marcados ficam (empate: sorteio).
+//   4. claim: cada um pega um instrumento da banda; quem pega primeiro fica com ele.
+//      No fim do tempo, quem não pegou recebe um dos que sobraram.
+//   5. loading: espera todo mundo terminar de baixar a música e começa a partida.
+// Se alguém da preparação sai da sala, ela é cancelada e volta para a sala.
+
+function shuffle(list) {
+  const a = [...list];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function pickRandom(list) {
+  return list[crypto.randomInt(list.length)];
+}
+
+/** Músicas da votação: todas as enviadas, da mais nova para a mais velha. */
+function votableSongs() {
+  return [...library.values()].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).map((s) => s.id);
+}
+
+function prepPlayers(room, team = null) {
+  return room.prep.roster.map((id) => room.players.get(id)).filter((p) => p && (!team || p.team === team));
+}
+
+function canStartPrep(room) {
+  if (room.mode !== 'bands' || room.state !== 'lobby' || !library.size) return false;
+  const all = [...room.players.values()];
+  if (!all.length || !all.every((p) => p.ready)) return false;
+  const [a, b] = TEAMS.map((t) => bandMembers(room, t).length);
+  return a > 0 && a === b;
+}
+
+function maybeStartPrep(room) {
+  if (canStartPrep(room)) startPrep(room);
+}
+
+function startPrep(room) {
+  room.state = 'prep';
+  room.song = null;
+  room.prep = {
+    roster: [...room.players.keys()],
+    phase: null,
+    endsAt: 0,
+    timer: null,
+    votes: {}, // id do jogador → id da música
+    candidates: [], // músicas empatadas na roleta (ou só a vencedora)
+    winner: null,
+    maxVotes: 0,
+    teams: Object.fromEntries(TEAMS.map((t) => [t, { needVote: false, slots: 0, picks: {}, set: [], exclusive: true, tieBroken: false }])),
+    done: {}, // quem confirmou a escolha dos instrumentos da banda
+    claims: {}, // id do jogador → instrumento que pegou
+    graceAt: 0,
+    loaded: {}, // quem já terminou de baixar a música
+  };
+  setPhase(room, 'vote', PREP_MS.vote);
+}
+
+function setPhase(room, phase, ms) {
+  const prep = room.prep;
+  clearTimeout(prep.timer);
+  prep.phase = phase;
+  prep.endsAt = Date.now() + ms;
+  prep.timer = setTimeout(() => advancePrep(room), ms);
+  broadcast(room, snapshot(room));
+  scheduleRoomList();
+}
+
+/** Encurta a fase atual (todo mundo já escolheu): termina daqui a `ms`. */
+function endPhaseSoon(room, ms) {
+  const prep = room.prep;
+  if (prep.endsAt - Date.now() <= ms) return;
+  clearTimeout(prep.timer);
+  prep.endsAt = Date.now() + ms;
+  prep.timer = setTimeout(() => advancePrep(room), ms);
+}
+
+function advancePrep(room) {
+  if (room.state !== 'prep' || !room.prep) return;
+  const phase = room.prep.phase;
+  if (phase === 'vote') tallySongs(room);
+  else if (phase === 'roulette') afterSong(room);
+  else if (phase === 'teamParts') tallyTeamParts(room);
+  else if (phase === 'claim') finishClaims(room);
+  else if (phase === 'loading') launchFromPrep(room);
+}
+
+function cancelPrep(room, msg) {
+  if (room.prep) clearTimeout(room.prep.timer);
+  room.prep = null;
+  room.state = 'lobby';
+  room.song = null;
+  for (const p of room.players.values()) p.ready = false;
+  broadcast(room, { type: 'feed', kind: 'prepCancel', msg });
+  broadcast(room, snapshot(room));
+  scheduleRoomList();
+}
+
+function tallySongs(room) {
+  const prep = room.prep;
+  const ids = votableSongs();
+  if (!ids.length) return cancelPrep(room, 'O servidor ficou sem músicas: a preparação foi cancelada.');
+  const counts = {};
+  for (const id of Object.values(prep.votes)) if (library.has(id)) counts[id] = (counts[id] || 0) + 1;
+  const max = Math.max(0, ...Object.values(counts));
+  // ninguém votou: todas as músicas vão para a roleta
+  prep.candidates = max > 0 ? ids.filter((id) => counts[id] === max) : ids;
+  prep.maxVotes = max;
+  prep.winner = pickRandom(prep.candidates);
+  room.song = { id: prep.winner, seed: 0 };
+  setPhase(room, 'roulette', prep.candidates.length > 1 ? PREP_MS.roulette : PREP_MS.reveal);
+}
+
+function afterSong(room) {
+  const prep = room.prep;
+  if (!library.has(room.song?.id)) return cancelPrep(room, 'A música escolhida foi apagada do servidor: a preparação foi cancelada.');
+  const parts = bandParts(room.song);
+  let vote = false;
+  for (const team of TEAMS) {
+    const n = prepPlayers(room, team).length;
+    const t = prep.teams[team];
+    t.slots = Math.min(n, parts.length);
+    // a banda só escolhe os instrumentos se a música tem mais instrumentos do que gente (2x2 e 3x3)
+    t.needVote = parts.length > n;
+    t.set = t.needVote ? [] : [...parts];
+    // com menos instrumentos do que gente, dois da mesma banda podem tocar o mesmo
+    t.exclusive = parts.length >= n;
+    vote ||= t.needVote;
+  }
+  if (vote) setPhase(room, 'teamParts', PREP_MS.teamParts);
+  else setPhase(room, 'claim', PREP_MS.claim);
+}
+
+function tallyTeamParts(room) {
+  const prep = room.prep;
+  const parts = bandParts(room.song);
+  for (const team of TEAMS) {
+    const t = prep.teams[team];
+    if (!t.needVote) continue;
+    const counts = Object.fromEntries(parts.map((k) => [k, 0]));
+    for (const p of prepPlayers(room, team)) for (const k of t.picks[p.id] || []) if (k in counts) counts[k]++;
+    // embaralha antes de ordenar: quem empata na última vaga é sorteado
+    const order = shuffle(parts).sort((a, b) => counts[b] - counts[a]);
+    t.set = order.slice(0, t.slots);
+    const cut = counts[order[t.slots - 1]];
+    t.tieBroken = order.slice(t.slots).some((k) => counts[k] === cut);
+    // na ordem dos instrumentos da música (fica mais fácil de achar)
+    t.set.sort((a, b) => parts.indexOf(a) - parts.indexOf(b));
+  }
+  setPhase(room, 'claim', PREP_MS.claim);
+}
+
+function allClaimed(room) {
+  return prepPlayers(room).every((p) => room.prep.claims[p.id]);
+}
+
+function finishClaims(room) {
+  const prep = room.prep;
+  for (const team of TEAMS) {
+    const t = prep.teams[team];
+    const members = prepPlayers(room, team);
+    for (const p of shuffle(members)) {
+      if (prep.claims[p.id]) continue;
+      const used = new Set(members.map((m) => prep.claims[m.id]).filter(Boolean));
+      const free = t.exclusive ? t.set.filter((k) => !used.has(k)) : t.set;
+      prep.claims[p.id] = pickRandom(free.length ? free : t.set);
+    }
+    for (const p of members) p.instrument = prep.claims[p.id];
+  }
+  setPhase(room, 'loading', PREP_MS.loading);
+  maybeLaunch(room);
+}
+
+function maybeLaunch(room) {
+  const prep = room.prep;
+  if (prep?.phase === 'loading' && prepPlayers(room).every((p) => prep.loaded[p.id])) launchFromPrep(room);
+}
+
+function launchFromPrep(room) {
+  const prep = room.prep;
+  clearTimeout(prep.timer);
+  const song = library.get(room.song?.id);
+  if (!song) return cancelPrep(room, 'A música escolhida foi apagada do servidor: a preparação foi cancelada.');
+  room.prep = null;
+  startGame(room, song.duration || 240, prep.roster);
+}
+
+/** O que todo mundo da sala vê da preparação. */
+function prepView(room) {
+  const prep = room.prep;
+  if (!prep) return null;
+  return {
+    phase: prep.phase,
+    endsAt: prep.endsAt,
+    roster: prep.roster,
+    votes: prep.votes,
+    songs: prep.phase === 'vote' ? votableSongs() : undefined,
+    candidates: prep.candidates,
+    winner: prep.winner,
+    maxVotes: prep.maxVotes,
+    parts: room.song ? bandParts(room.song) : [],
+    teams: Object.fromEntries(TEAMS.map((team) => {
+      const t = prep.teams[team];
+      return [team, { needVote: t.needVote, slots: t.slots, picks: t.picks, set: t.set, exclusive: t.exclusive, tieBroken: t.tieBroken }];
+    })),
+    done: prep.done,
+    claims: prep.claims,
+    loaded: prep.loaded,
+  };
+}
+
+/** Mensagens da preparação (prepVote, prepPick, prepDone, prepClaim, prepLoaded). */
+function handlePrep(room, player, m) {
+  const prep = room?.prep;
+  if (!prep || room.state !== 'prep' || !prep.roster.includes(player.id)) return;
+  const team = prep.teams[player.team];
+  switch (m.type) {
+    case 'prepVote': {
+      if (prep.phase !== 'vote' || !library.has(String(m.song))) return;
+      prep.votes[player.id] = String(m.song);
+      broadcast(room, snapshot(room));
+      // todo mundo votou: mostra o resultado logo
+      if (prepPlayers(room).every((p) => prep.votes[p.id])) endPhaseSoon(room, 1200);
+      break;
+    }
+    case 'prepPick': {
+      if (prep.phase !== 'teamParts' || !team?.needVote || !Array.isArray(m.parts)) return;
+      const parts = bandParts(room.song);
+      team.picks[player.id] = [...new Set(m.parts.map(String))].filter((k) => parts.includes(k)).slice(0, team.slots);
+      prep.done[player.id] = false;
+      broadcast(room, snapshot(room));
+      break;
+    }
+    case 'prepDone': {
+      if (prep.phase !== 'teamParts' || !team?.needVote) return;
+      prep.done[player.id] = !!m.done && (team.picks[player.id] || []).length === team.slots;
+      broadcast(room, snapshot(room));
+      const voters = prepPlayers(room).filter((p) => prep.teams[p.team].needVote);
+      if (voters.every((p) => prep.done[p.id])) endPhaseSoon(room, 800);
+      break;
+    }
+    case 'prepClaim': {
+      if (prep.phase !== 'claim' || !team || !team.set.includes(m.part)) return;
+      if (team.exclusive) {
+        const owner = prepPlayers(room, player.team).find((p) => p !== player && prep.claims[p.id] === m.part);
+        if (owner) return send(player.ws, { type: 'error', code: 'taken', msg: `${owner.name} pegou esse instrumento primeiro.` });
+      }
+      prep.claims[player.id] = m.part;
+      broadcast(room, snapshot(room));
+      // todo mundo pegou o seu: um tempinho para ver (e trocar, se sobrar algum) e segue
+      if (allClaimed(room)) endPhaseSoon(room, PREP_MS.claimGrace);
+      break;
+    }
+    case 'prepLoaded':
+      if (prep.loaded[player.id]) return;
+      prep.loaded[player.id] = true;
+      if (prep.phase === 'loading') broadcast(room, snapshot(room));
+      maybeLaunch(room);
+      break;
+  }
+}
+
+// ---------------------------------------------------------------- lista de salas abertas
+// Quem está na tela do multiplayer (e fora de uma sala) pede a lista e recebe as mudanças, no máximo 2x por segundo.
+let roomListTimer = null;
+
+function roomList() {
+  return [...rooms.values()]
+    .filter((r) => r.players.size > 0)
+    .map((r) => ({
+      id: r.listId,
+      // só a sala aberta mostra o código; na fechada, quem entra precisa digitá-lo
+      code: r.visibility === 'public' ? r.code : null,
+      locked: r.visibility === 'private',
+      name: r.name,
+      mode: r.mode,
+      teamSize: r.teamSize,
+      players: r.players.size,
+      capacity: capacity(r),
+      state: r.state,
+      host: r.players.get(r.hostId)?.name || '',
+    }))
+    .sort((a, b) => (a.players >= a.capacity) - (b.players >= b.capacity) || a.name.localeCompare(b.name, 'pt-BR'));
+}
+
+function scheduleRoomList() {
+  if (roomListTimer) return;
+  roomListTimer = setTimeout(() => {
+    roomListTimer = null;
+    const data = JSON.stringify({ type: 'rooms', rooms: roomList() });
+    for (const ws of wss.clients) if (ws.readyState === 1 && ws.watchRooms && !ws.player?.room) ws.send(data);
+  }, 500);
 }
 
 // placar ao vivo: 10x por segundo para salas em jogo
@@ -908,6 +1219,7 @@ wss.on('connection', (ws) => {
   };
   ws.isAlive = true;
   ws.player = player;
+  ws.watchRooms = false;
   ws.device = null;
   ws.playing = false;
   ws.on('pong', () => (ws.isAlive = true));
@@ -943,19 +1255,51 @@ wss.on('connection', (ws) => {
       case 'hello':
         player.name = cleanName(m.name);
         player.color = cleanColor(m.color);
-        if (DIFFICULTIES.includes(m.difficulty)) player.difficulty = m.difficulty;
+        // dentro de uma sala a dificuldade é a que o líder escolheu
+        if (!room && DIFFICULTIES.includes(m.difficulty)) player.difficulty = m.difficulty;
         if (room) broadcast(room, snapshot(room));
         break;
 
       case 'create':
         if (room) leaveRoom(player);
-        createRoom(player, { mode: m.mode, teamSize: m.teamSize });
+        createRoom(player, { mode: m.mode, teamSize: m.teamSize, visibility: m.visibility, name: m.name });
+        break;
+
+      case 'watchRooms':
+        // a tela do multiplayer está aberta: manda a lista de salas abertas agora e a cada mudança
+        ws.watchRooms = !!m.on;
+        if (ws.watchRooms) send(ws, { type: 'rooms', rooms: roomList() });
+        break;
+
+      case 'prepVote':
+      case 'prepPick':
+      case 'prepDone':
+      case 'prepClaim':
+      case 'prepLoaded':
+        handlePrep(room, player, m);
         break;
 
       case 'join': {
-        const code = String(m.code || '').toUpperCase().trim();
-        const target = rooms.get(code);
-        if (!target) return send(ws, { type: 'error', code: 'not_found', msg: `Sala ${code || '?'} não encontrada.` });
+        let target;
+        if (m.id) {
+          // pela lista: só sala aberta (a fechada precisa do código)
+          target = [...rooms.values()].find((r) => r.listId === String(m.id));
+          if (!target) return send(ws, { type: 'error', code: 'not_found', msg: 'Essa sala não existe mais.' });
+          if (target.visibility === 'private') return send(ws, { type: 'error', code: 'need_code', msg: 'Essa sala é fechada: digite o código dela.' });
+        } else {
+          // pelo código: limite de tentativas erradas, para ninguém adivinhar o código de uma sala fechada
+          const now = Date.now();
+          ws.badCodes = (ws.badCodes || []).filter((t) => now - t < 60000);
+          if (ws.badCodes.length >= 8) return send(ws, { type: 'error', code: 'slow_down', msg: 'Muitos códigos errados. Espere um minuto e tente de novo.' });
+          const code = String(m.code || '').toUpperCase().trim();
+          target = rooms.get(code);
+          // entrando numa sala fechada pela lista, o código tem que ser o dela
+          if (target && m.expect && target.listId !== String(m.expect)) target = null;
+          if (!target) {
+            ws.badCodes.push(now);
+            return send(ws, { type: 'error', code: 'not_found', msg: m.expect ? 'Código errado para essa sala.' : `Sala ${code || '?'} não encontrada.` });
+          }
+        }
         if (target === room) return send(ws, snapshot(room));
         if (target.players.size >= capacity(target)) {
           const msg = target.mode === 'bands' ? `Essa sala está cheia (${target.teamSize}x${target.teamSize}).` : 'Essa sala está cheia (máximo de 8 vilões).';
@@ -971,7 +1315,8 @@ wss.on('connection', (ws) => {
         break;
 
       case 'setSong': {
-        if (!isHost || room.state !== 'lobby') return;
+        // na banda contra banda a música é votada na preparação
+        if (!isHost || room.state !== 'lobby' || room.mode === 'bands') return;
         const song = cleanSong(m.song);
         if (!song) return;
         if (!library.has(song.id)) return send(ws, { type: 'error', code: 'no_song', msg: 'Essa música não está mais no servidor.' });
@@ -979,23 +1324,24 @@ wss.on('connection', (ws) => {
         break;
       }
 
-      case 'setBattle':
-        if (!isHost || room.state !== 'lobby') return;
-        room.battle = !!m.on;
-        broadcast(room, snapshot(room));
-        break;
-
       case 'setDifficulty':
-        if (!room || room.state !== 'lobby' || !DIFFICULTIES.includes(m.difficulty)) return;
-        player.difficulty = m.difficulty;
+        // só o líder escolhe, e vale para todo mundo da sala
+        if (!isHost || room.state !== 'lobby' || !DIFFICULTIES.includes(m.difficulty) || room.difficulty === m.difficulty) return;
+        room.difficulty = m.difficulty;
+        for (const p of room.players.values()) {
+          p.difficulty = m.difficulty;
+          if (p.id !== room.hostId || room.mode === 'bands') p.ready = false;
+        }
         broadcast(room, snapshot(room));
         break;
 
       case 'setInstrument': {
-        if (!room || room.state !== 'lobby' || !songParts(room.song).includes(m.instrument)) return;
-        const owner = instrumentOwner(room, player, m.instrument);
-        if (owner) return send(ws, { type: 'error', code: 'taken', msg: `${owner.name} já toca esse instrumento na sua banda.` });
-        player.instrument = m.instrument;
+        // Battle Royale: só o líder escolhe, e vale para todo mundo (banda contra banda: escolhido na preparação)
+        if (!isHost || room.state !== 'lobby' || room.mode === 'bands' || !songParts(room.song).includes(m.instrument)) return;
+        if (room.instrument === m.instrument) return;
+        room.instrument = m.instrument;
+        for (const p of room.players.values()) if (p.id !== room.hostId) p.ready = false;
+        fixInstruments(room);
         broadcast(room, snapshot(room));
         break;
       }
@@ -1005,11 +1351,8 @@ wss.on('connection', (ws) => {
         if (bandMembers(room, m.team).length >= room.teamSize) return send(ws, { type: 'error', code: 'band_full', msg: `A ${BAND_NAMES[m.team]} já está completa.` });
         player.team = m.team;
         player.ready = false;
-        // vai para o fim da fila da banda nova: quem já estava lá mantém o instrumento
-        room.players.delete(player.id);
-        room.players.set(player.id, player);
-        fixInstruments(room);
         broadcast(room, snapshot(room));
+        maybeStartPrep(room);
         break;
       }
 
@@ -1021,6 +1364,7 @@ wss.on('connection', (ws) => {
         if (big) return send(ws, { type: 'error', code: 'format', msg: `A ${BAND_NAMES[big]} tem mais de ${size} pessoas. Alguém precisa sair dela antes.` });
         room.teamSize = size;
         broadcast(room, snapshot(room));
+        scheduleRoomList();
         break;
       }
 
@@ -1028,18 +1372,16 @@ wss.on('connection', (ws) => {
         if (!room || room.state !== 'lobby') return;
         player.ready = !!m.ready;
         broadcast(room, snapshot(room));
+        // banda contra banda: quando todo mundo dá pronto, começa a preparação (votação da música etc.)
+        maybeStartPrep(room);
         break;
 
       case 'start': {
-        if (!isHost || room.state !== 'lobby') return;
+        // na banda contra banda não tem botão de começar: a partida sai da preparação
+        if (!isHost || room.state !== 'lobby' || room.mode === 'bands') return;
         if (!library.has(room.song?.id)) return send(ws, { type: 'error', code: 'no_song', msg: 'Escolha uma música antes de começar.' });
         const notReady = [...room.players.values()].filter((p) => p.id !== room.hostId && !p.ready);
         if (notReady.length) return send(ws, { type: 'error', code: 'not_ready', msg: `Esperando: ${notReady.map((p) => p.name).join(', ')}.` });
-        if (room.mode === 'bands') {
-          const [a, b] = TEAMS.map((t) => bandMembers(room, t).length);
-          if (!a || !b) return send(ws, { type: 'error', code: 'bands', msg: 'Cada banda precisa de pelo menos uma pessoa.' });
-          if (a !== b) return send(ws, { type: 'error', code: 'bands', msg: `As bandas estão desiguais (${a} x ${b}). Alguém precisa trocar de banda.` });
-        }
         startGame(room, num(m.duration, 10, 900, 240));
         break;
       }
@@ -1062,24 +1404,7 @@ wss.on('connection', (ws) => {
         break;
       }
 
-      case 'attack': {
-        if (!room || room.state !== 'playing' || !room.battle || player.live.el) return;
-        const now = Date.now();
-        if (now - player.lastAttack < 3000) return;
-        // na banda contra banda, o ataque vai para quem lidera a banda rival
-        const targets = room.roster
-          .map((id) => room.players.get(id))
-          .filter((p) => p && p.id !== player.id && !p.live.el && (room.mode !== 'bands' || p.team !== player.team));
-        if (!targets.length) return;
-        player.lastAttack = now;
-        targets.sort((a, b) => b.live.score - a.live.score);
-        const target = targets[0];
-        const kind = ATTACKS[Math.floor(Math.random() * ATTACKS.length)];
-        send(target.ws, { type: 'attacked', kind, from: player.id, fromName: player.name, duration: 7 });
-        broadcast(room, { type: 'feed', kind: 'attack', attack: kind, from: player.id, to: target.id });
-        break;
-      }
-
+      // (o Modo Batalha foi removido: não há mais ataques; room.battle fica sempre false)
       case 'eliminated':
         if (!room || room.state !== 'playing') return;
         if (!player.live.el) {

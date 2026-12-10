@@ -42,7 +42,7 @@
       </button>
       <button class="menu-item" data-go="multi">
         <span class="mi-title">Multiplayer</span>
-        <span class="mi-sub">Sala aberta ou banda contra banda</span>
+        <span class="mi-sub">Battle Royale ou banda contra banda</span>
       </button>
       <button class="menu-item" data-go="settings">
         <span class="mi-title">Configurações</span>
@@ -93,35 +93,19 @@
       </div>
       <div class="online-pill hidden" data-online></div>
     </header>
-    <div class="multi-grid">
-      <div class="panel mode-card">
-        <div class="mode-icon" aria-hidden="true">⚔️</div>
-        <h2>Sala aberta</h2>
-        <p>Todo mundo contra todo mundo, de 2 a 8 vilões. Cada um escolhe o instrumento e a dificuldade, e quem fizer mais pontos vence. Com o Modo Batalha, o Poder Vilão vira ataque.</p>
-        <button id="btn-create-ffa" class="btn primary big">Criar sala aberta</button>
-      </div>
-      <div class="panel mode-card">
-        <div class="mode-icon" aria-hidden="true">🥁</div>
-        <h2>Banda contra banda</h2>
-        <p>Duas bandas se enfrentam na mesma música. Na banda, cada um toca um instrumento diferente, e vence a banda que somar mais pontos.</p>
-        <div class="field">
-          <span>Formato</span>
-          <div id="multi-format" class="seg seg3">
-            <button data-size="2">2x2<small>4 pessoas</small></button>
-            <button data-size="3">3x3<small>6 pessoas</small></button>
-            <button data-size="4">4x4<small>8 pessoas</small></button>
+    <div class="panel rooms-main">
+      <div class="rooms-top">
+        <h2>Salas <small id="rooms-count"></small></h2>
+        <div class="rooms-actions">
+          <div class="join-row">
+            <input id="join-code" maxlength="4" placeholder="CÓDIGO" autocomplete="off" spellcheck="false" aria-label="Código da sala">
+            <button id="btn-join" class="btn">Entrar</button>
           </div>
+          <button id="btn-open-create" class="btn primary">+ Criar sala</button>
         </div>
-        <button id="btn-create-bands" class="btn primary big">Criar sala de bandas</button>
       </div>
-    </div>
-    <div class="panel join-panel">
-      <h2>Entrar numa sala</h2>
-      <div class="join-row">
-        <input id="join-code" maxlength="4" placeholder="CÓDIGO" autocomplete="off" spellcheck="false">
-        <button id="btn-join" class="btn">Entrar</button>
-      </div>
-      <p class="hint">Digite o código de 4 letras que o líder da sala mandou. Serve para os dois tipos de sala.</p>
+      <ul id="room-list" class="room-list"></ul>
+      <p class="hint">🔓 Sala aberta: qualquer um entra. 🔒 Sala fechada: só entra quem tem o código de 4 letras que o líder mandou.</p>
     </div>
     <p class="profile-line">Você entra como <span class="pname-chip" data-name></span> <button class="link" data-profile>mudar</button></p>
   </section>
@@ -148,29 +132,34 @@
         </div>
         <ul id="players" class="players ffa-only"></ul>
         <div id="bands" class="bands bands-only"></div>
-        <div id="battle-box" class="battle-box online-only">
-          <label class="switch"><input type="checkbox" id="battle-toggle"><span></span></label>
-          <div>
-            <strong>Modo Batalha</strong>
-            <p id="battle-desc">Ativar o Poder Vilão lança um ataque em quem está na liderança: Névoa, Tremor, Turbo ou Espelho. Se a plateia te vaiar até zerar, você é eliminado.</p>
-          </div>
-        </div>
         <p class="hint solo-only">Treine à vontade: seus recordes ficam salvos neste navegador. A plateia só te expulsa se você deixar (veja as configurações).</p>
         <p class="hint online-only" id="share-hint">Mande o código ou o convite para seus amigos.</p>
       </div>
 
       <div class="panel col-songs">
-        <h2>Música <small id="song-host-hint"></small></h2>
-        <ul id="songs" class="songs"></ul>
+        <div class="ffa-only">
+          <h2>Música <small id="song-host-hint"></small></h2>
+          <ul id="songs" class="songs"></ul>
+        </div>
+        <div class="bands-only band-howto">
+          <h2>Como funciona</h2>
+          <ol>
+            <li><b>Todo mundo dá pronto</b> (as duas bandas com o mesmo número de pessoas).</li>
+            <li><b>Votação da música:</b> cada um vota numa. A mais votada vence; se der empate, a roleta sorteia entre as empatadas.</li>
+            <li><b>Instrumentos da banda</b> (2x2 e 3x3): cada um marca os que quer, e os mais marcados ficam. No 4x4 a banda toca todos.</li>
+            <li><b>Seu instrumento:</b> cada um pega um dos instrumentos da banda. Quem clicar primeiro fica com ele.</li>
+          </ol>
+          <p class="hint">A Geral não entra na banda contra banda: cada um toca um instrumento de verdade.</p>
+        </div>
         <p class="hint admin-only"><a class="link" href="admin" target="_blank">Enviar ou editar músicas no painel do admin ↗</a></p>
       </div>
 
       <div class="panel col-me">
         <div id="parts-box" class="hidden">
-          <h2>Seu instrumento</h2>
+          <h2 id="parts-title">Seu instrumento</h2>
           <div id="parts" class="seg"></div>
         </div>
-        <h2>Sua dificuldade</h2>
+        <h2 id="diffs-title">Sua dificuldade</h2>
         <div id="diffs" class="seg"></div>
         <div id="song-info" class="song-info"></div>
         <button id="btn-ready" class="btn big online-only">Estou pronto!</button>
@@ -178,6 +167,20 @@
         <p id="start-hint" class="hint"></p>
       </div>
     </div>
+  </section>
+
+  <!-- PREPARAÇÃO DA BANDA CONTRA BANDA -->
+  <section id="screen-prep" class="screen">
+    <header class="screen-head">
+      <button id="btn-prep-leave" class="btn ghost small">← Sair</button>
+      <div class="screen-title">
+        <span class="kicker" id="prep-kicker">Preparação da partida</span>
+        <h2 id="prep-title">Votação</h2>
+      </div>
+      <div id="prep-timer" class="prep-timer"></div>
+    </header>
+    <ol id="prep-steps" class="prep-steps"></ol>
+    <div id="prep-body" class="prep-body"></div>
   </section>
 
   <!-- JOGO -->
@@ -210,6 +213,37 @@
       </div>
     </div>
   </section>
+
+  <!-- CRIAR SALA (passo a passo) -->
+  <div id="modal-create" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="create-title">
+    <div class="panel modal-panel create-modal">
+      <button class="modal-close" data-close>×</button>
+      <div>
+        <span class="kicker" id="create-step"></span>
+        <h2 id="create-title">Criar sala</h2>
+      </div>
+      <ol id="create-dots" class="create-dots"></ol>
+      <div id="create-body"></div>
+      <div class="modal-actions">
+        <button id="btn-create-back" class="btn ghost">← Voltar</button>
+        <button id="btn-create-next" class="btn primary">Próximo →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CÓDIGO DE SALA FECHADA -->
+  <div id="modal-code" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="code-title">
+    <div class="panel modal-panel code-modal">
+      <button class="modal-close" data-close>×</button>
+      <h2 id="code-title">🔒 Sala fechada</h2>
+      <p class="hint" id="code-room-name"></p>
+      <div class="join-row">
+        <input id="code-input" maxlength="4" placeholder="CÓDIGO" autocomplete="off" spellcheck="false" aria-label="Código da sala">
+        <button id="btn-code-join" class="btn primary">Entrar</button>
+      </div>
+      <p class="hint">Peça o código de 4 letras para o líder da sala.</p>
+    </div>
+  </div>
 
   <!-- CONFIGURAÇÕES -->
   <div id="modal-settings" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -293,9 +327,9 @@
         <li><b>Modo Carreira:</b> as músicas são divididas em etapas, cada uma num palco. Passe nas músicas da etapa para liberar o <b>bis</b>, e passe no bis para abrir a próxima etapa. Se a plateia te vaiar até zerar, a música não conta. O progresso é guardado por dificuldade.</li>
         <li><b>Treino:</b> escolha qualquer música e toque sozinho. Seus recordes ficam salvos neste navegador.</li>
         <li><b>Instrumentos:</b> nas músicas enviadas com faixas separadas, escolha a pista <b>Geral</b> (a música toda) ou guitarra, baixo, teclado ou bateria. Na bateria, cada cor é uma peça: bumbo, caixa, chimbal, tons e pratos. O seu instrumento toca um pouco mais alto que os outros e, se você errar, some só ele.</li>
-        <li><b>Sala aberta:</b> crie uma sala, mande o código e escolham a música. Todo mundo contra todo mundo, de 2 a 8 vilões.</li>
-        <li><b>Banda contra banda:</b> duas bandas de 2, 3 ou 4 pessoas. Cada um da banda toca um instrumento diferente, e vence a banda que somar mais pontos. Quando um colega erra, o instrumento dele some do som da banda.</li>
-        <li><b>Modo Batalha:</b> o Poder Vilão também dispara um ataque em quem está na frente (na banda contra banda, em quem lidera a banda rival): 🌫️ Névoa, 💥 Tremor, ⚡ Turbo ou 🪞 Espelho. Quem zerar a plateia é eliminado.</li>
+        <li><b>Salas:</b> todas aparecem na lista do Multiplayer. Na <b>aberta</b> qualquer um entra; na <b>fechada</b> só quem tem o código.</li>
+        <li><b>Battle Royale:</b> todo mundo contra todo mundo, de 2 a 8 vilões. O líder escolhe a música, o instrumento e a dificuldade (os mesmos para todos).</li>
+        <li><b>Banda contra banda:</b> duas bandas de 2, 3 ou 4 pessoas. Quando todos dão pronto, vocês votam na música (empate vai para a roleta), a banda escolhe os instrumentos e cada um pega o seu. Vence a banda que somar mais pontos. Quando um colega erra, o instrumento dele some do som da banda.</li>
         <li><b>Celular/tablet:</b> toque na parte de baixo da pista, em cima de cada cor. O botão ⚡ ativa o Poder Vilão.</li>
         <li><b>Tela cheia:</b> use o botão no canto do menu, o da pausa ou as configurações (lá dá para entrar sozinho ao começar cada partida). No iPhone, adicione o jogo à Tela de Início pelo botão Compartilhar.</li>
         <li><b>Som fora de sincronia?</b> Use “Calibrar automaticamente” nas configurações (fones Bluetooth costumam atrasar).</li>

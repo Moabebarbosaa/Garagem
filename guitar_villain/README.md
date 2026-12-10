@@ -11,7 +11,7 @@ O menu principal segue o Guitar Hero 3:
 | --- | --- |
 | **Modo Carreira** | Etapas em sequência, cada uma num palco, com bis. Montada pelo admin (veja [Modo Carreira](#modo-carreira)). |
 | **Treino** | Qualquer música, sozinho, com recordes salvos no navegador. |
-| **Multiplayer** | **Sala aberta** (todos contra todos, de 2 a 8) ou **Banda contra banda** (2x2, 3x3 ou 4x4; veja [Banda contra banda](#banda-contra-banda)). |
+| **Multiplayer** | **Battle Royale** (todos contra todos, de 2 a 8) ou **Banda contra banda** (2x2, 3x3 ou 4x4; veja [Banda contra banda](#banda-contra-banda)). Todas as salas têm nome e aparecem na lista do Multiplayer: na **aberta** qualquer um entra; na **fechada** só entra quem tem o código. |
 | **Configurações** | Nome, cor, teclas, velocidade, volume e atraso do áudio. |
 
 O menu funciona com o mouse, o toque ou o teclado (↑ ↓, Enter e Esc). O admin cuida das músicas e da carreira num painel próprio, em `/admin`.
@@ -43,7 +43,7 @@ O painel do admin fica em http://localhost:3000/admin. Para entrar você precisa
 
 > A Vercel (serverless) não mantém conexões WebSocket abertas, então não serve para o servidor do jogo.
 
-Depois é só: **Multiplayer** → **Criar sala aberta** (ou **Criar sala de bandas**) → **Copiar convite** → os amigos abrem o link, clicam em **Entrar**, escolhem instrumento e dificuldade e clicam em **Estou pronto!** → o líder clica em **Começar!**
+Depois é só: **Multiplayer** → **+ Criar sala** → no passo a passo escolha o modo (**Battle Royale** ou **Banda contra banda**), o formato da banda, se a sala é **aberta** ou **fechada** e o nome → **Copiar convite**. Os amigos acham a sala na lista e clicam em **Entrar** (na fechada, digitam o código). No Battle Royale, o líder escolhe a música, o instrumento e a dificuldade (os mesmos para todos), os outros clicam em **Estou pronto!** e o líder clica em **Começar!**. Na banda contra banda, o líder escolhe a dificuldade e a partida começa sozinha quando todos estão prontos (veja abaixo).
 
 ## Como jogar
 
@@ -67,7 +67,7 @@ Depois é só: **Multiplayer** → **Criar sala aberta** (ou **Criar sala de ban
 | Difícil | 5 | quase tudo, alguns acordes |
 | Expert | 5 | todas as notas e acordes |
 
-Na mesma sala cada um escolhe a própria dificuldade.
+No multiplayer, o líder da sala escolhe a dificuldade de todo mundo.
 
 ## Modo Carreira
 
@@ -96,24 +96,16 @@ Apagar uma música também a tira da carreira. A configuração fica em `uploads
 
 No **Multiplayer**, escolha o formato (**2x2**, **3x3** ou **4x4**) e clique em **Criar sala de bandas**. Quem entra cai na banda com menos gente; dá para trocar com **Entrar nesta banda**, e o líder pode mudar o formato na sala.
 
-- **Cada um da banda toca um instrumento diferente.** O instrumento que um colega já escolheu aparece travado, com o nome dele. Se a música não tiver instrumentos para todos (um MP3 único só tem guitarra, por exemplo), aí pode repetir.
-- A partida começa quando as duas bandas têm **o mesmo número de pessoas** (pelo menos uma cada) e todo mundo está pronto. Numa sala 3x3 com só 4 pessoas, dá para jogar 2 contra 2.
+- Na sala ninguém escolhe música nem instrumento (a dificuldade é o líder que escolhe, para todos): cada um escolhe a banda e clica em **Estou pronto!** (o líder também). Quando as duas bandas têm **o mesmo número de pessoas** (pelo menos uma cada) e todo mundo está pronto, começa a **preparação da partida**. Numa sala 3x3 com só 4 pessoas, dá para jogar 2 contra 2.
+- **1. Votação da música** (25 s): cada um vota numa música. A mais votada vence. **Se der empate, uma roleta sorteia** entre as empatadas, na tela de todo mundo (se ninguém votar, todas entram na roleta).
+- **2. Instrumentos da banda** (20 s, só quando a música tem mais instrumentos do que gente na banda, como no 2x2 e no 3x3): cada um marca os instrumentos que quer que a banda toque e confirma. Os mais marcados ficam; empate na última vaga é sorteado. No 4x4 a banda toca todos e esse passo é pulado.
+- **3. Seu instrumento** (20 s): cada um pega um dos instrumentos da banda. **Quem clicar primeiro fica com ele** (dá para trocar por um livre). Quem não escolher a tempo recebe um dos que sobraram.
+- **A Geral não existe na banda contra banda**: cada um toca um instrumento de verdade. Se a música tiver menos instrumentos do que gente na banda, aí pode repetir.
+- Depois disso o jogo espera todo mundo terminar de baixar a música (até 45 s) e a partida começa. Se alguém da preparação sair da sala, ela é cancelada e todo mundo precisa dar pronto de novo.
 - **Vence a banda que somar mais pontos.** Na tela aparecem um cabo de guerra com o placar das duas bandas, as mini-pistas dos colegas à esquerda e as dos rivais à direita.
 - Quando um colega erra, **o instrumento dele some do som da banda** (e volta quando ele acerta), como num show de verdade.
-- Com o **Modo Batalha**, o Poder Vilão ataca quem lidera a banda rival. Se a banda inteira for eliminada, ela perde.
 
 Os pontos dependem do instrumento e da dificuldade: a bateria e o Expert têm mais notas, então fazem mais pontos. Para uma disputa equilibrada, combinem instrumentos e dificuldades parecidos nas duas bandas.
-
-### Modo Batalha
-
-O líder da sala pode ligar o **Modo Batalha**. Nele, ativar o Poder Vilão também lança um ataque em quem está na liderança:
-
-- 🌫️ **Névoa:** as notas somem perto da linha de acerto
-- 💥 **Tremor:** a pista treme
-- ⚡ **Turbo:** as notas descem mais rápido
-- 🪞 **Espelho:** as cores trocam de lado
-
-Quem deixa a plateia zerar é **eliminado** e fica assistindo. No ranking, quem sobreviveu vem primeiro.
 
 ## Músicas enviadas (admin)
 
@@ -150,7 +142,7 @@ O volume é medido entre 250 Hz e 5 kHz, que é o que o ouvido percebe como "mai
 
 ### Jogando
 
-- Quando a música escolhida tem mais de uma pista, aparece **Seu instrumento** na sala, só com as que ela tem (Geral primeiro). Cada jogador escolhe a sua; dois podem escolher a mesma para disputar. O jogo lembra a sua preferência.
+- Quando a música escolhida tem mais de uma pista, aparece a escolha do instrumento na sala, só com as que ela tem (Geral primeiro). No Treino você escolhe; no Battle Royale **o líder escolhe um instrumento para todo mundo**. O jogo lembra a sua preferência.
 - Todas as faixas tocam juntas, e **o seu instrumento fica bem mais alto** que os outros (uns 8,5 dB), para você se ouvir bem. Na pista Geral e num MP3 único o volume fica igual para tudo.
 - **Se você errar, some só o seu instrumento.** Num MP3 único não existe a faixa separada, então a música inteira fica abafada até você acertar de novo.
 - **Bateria:** cada cor é uma peça, do grave ao agudo: verde bumbo, vermelho caixa, amarelo chimbal, azul tons, laranja pratos. Com menos cores, as peças parecidas dividem a mesma (no Médio, chimbal e pratos ficam no amarelo; no Fácil, os tons vão para a caixa).
@@ -185,8 +177,8 @@ Nos testes com faixas separadas, o BPM e as batidas saíram exatos e 96 a 100% d
 ## Estrutura
 
 ```
-server.js            servidor HTTP + WebSocket (salas abertas e de bandas, início sincronizado, placar ao vivo,
-                     ataques, resultado, quem está online), admin (senha), músicas enviadas (/api/songs,
+server.js            servidor HTTP + WebSocket (salas abertas/fechadas, individuais e de bandas, preparação da banda, início sincronizado, placar ao vivo,
+                     resultado, quem está online), admin (senha), músicas enviadas (/api/songs,
                      /api/admin/…, /uploads/…), configuração da carreira (/api/career) e contagem (/api/online)
 uploads/             faixas enviadas, as notas de cada instrumento e career.json (criada sozinha, fora do git)
 senha-admin.txt      opcional: a senha do admin (fora do git)
@@ -208,7 +200,7 @@ public/
   js/library.js      músicas enviadas: admin, análise, envio ao servidor, download e decodificação
   js/chart.js        transforma as notas em pistas jogáveis por dificuldade e instrumento (inclusive bateria)
   js/audio.js        sintetizador (Web Audio), agendador da música e reprodução dos MP3
-  js/game.js         partida: entrada, julgamento, pontuação, Poder Vilão, ataques e HUD
+  js/game.js         partida: entrada, julgamento, pontuação, Poder Vilão e HUD
   js/highway.js      desenho da pista em perspectiva, em 2D (modo Leve e mini-pistas dos rivais)
   js/stage3d.js      pista e palco em 3D com Three.js e bloom (Gráficos: Alto); a câmera reproduz a vista 2D,
                      então o placar, as partículas e o toque continuam alinhados com a pista
