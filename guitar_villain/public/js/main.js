@@ -430,7 +430,7 @@ function renderCreate() {
   if (st.key === 'mode') {
     body.innerHTML = `<div class="choice-grid">
       ${choice('mode', 'ffa', create.mode === 'ffa', '⚔️', 'Battle Royale', 'Todo mundo contra todo mundo, de 2 a 8 vilões. O líder escolhe a música, o instrumento e a dificuldade de todos. Quem fizer mais pontos vence.')}
-      ${choice('mode', 'bands', create.mode === 'bands', '🥁', 'Banda contra banda', 'Duas bandas na mesma música. Vocês votam na música (empate vai para a roleta), a banda escolhe os instrumentos e cada um pega o seu.')}
+      ${choice('mode', 'bands', create.mode === 'bands', '🥁', 'Banda contra banda', 'Duas bandas na mesma música. Vocês votam na música (empate vai para a roleta), vocês escolhem os instrumentos (os mesmos para as duas bandas) e cada um pega o seu.')}
     </div>`;
   } else if (st.key === 'format') {
     const n = settings.bandSize;
@@ -1099,7 +1099,7 @@ $('#btn-copy').onclick = async () => {
 const PREP_TITLES = {
   vote: ['Passo 1', 'Vote na música'],
   roulette: ['Passo 1', 'Música escolhida'],
-  teamParts: ['Passo 2', 'Instrumentos da banda'],
+  teamParts: ['Passo 2', 'Instrumentos das bandas'],
   claim: ['Passo 3', 'Escolha seu instrumento'],
   loading: ['Quase lá', 'Preparando o palco'],
 };
@@ -1135,7 +1135,7 @@ function renderPrep() {
   $('#prep-kicker').textContent = `${kicker} · ${r.mode === 'bands' ? `Bandas ${r.teamSize}x${r.teamSize}` : ''}`;
   $('#prep-title').textContent = pr.phase === 'roulette' && pr.candidates.length > 1 ? 'Sorteio da música' : title;
   const needParts = TEAMS.some((t) => pr.teams[t].needVote);
-  const steps = [['vote', 'Música'], ...(needParts || pr.phase === 'vote' || pr.phase === 'roulette' ? [['teamParts', 'Instrumentos da banda']] : []), ['claim', 'Seu instrumento'], ['loading', 'Começar']];
+  const steps = [['vote', 'Música'], ...(needParts || pr.phase === 'vote' || pr.phase === 'roulette' ? [['teamParts', 'Instrumentos das bandas']] : []), ['claim', 'Seu instrumento'], ['loading', 'Começar']];
   const order = ['vote', 'roulette', 'teamParts', 'claim', 'loading'];
   const at = order.indexOf(pr.phase);
   $('#prep-steps').innerHTML = steps
@@ -1279,29 +1279,30 @@ function prepTeamPartsHtml(r, pr, me) {
   const t = pr.teams[me?.team];
   const rival = TEAMS.find((x) => x !== me?.team);
   if (!t?.needVote) return `<div class="panel"><p class="prep-lead">A sua banda já tem os instrumentos. Esperando a ${bandName(r, rival)} escolher os dela…</p></div>`;
-  const mates = prepPeople(r, me.team);
+  // os votos das duas bandas contam juntos: as duas tocam os mesmos instrumentos
+  const everyone = prepPeople(r);
+  const picksOf = (p) => pr.teams[p.team]?.picks[p.id] || [];
   const mine = t.picks[app.myId] || [];
   const full = mine.length >= t.slots;
   const cards = pr.parts
     .map((k) => {
-      const who = mates.filter((p) => (t.picks[p.id] || []).includes(k));
+      const who = everyone.filter((p) => picksOf(p).includes(k));
       const sel = mine.includes(k);
       return `<button class="part-card ${sel ? 'sel' : ''}" data-pick="${k}" ${!sel && full ? 'disabled' : ''}>${PART_LABEL[k]}
         <small>${plural(who.length, 'voto', 'votos')}</small><span class="who">${who.map(dotOf).join('')}</span></button>`;
     })
     .join('');
   const doneMe = !!pr.done[app.myId];
-  const status = mates.map((p) => `${dotOf(p)} ${esc(p.name)}${p.id === app.myId ? ' (você)' : ''}: ${pr.done[p.id] ? '✓ confirmou' : `${(t.picks[p.id] || []).length}/${t.slots}`}`).join(' · ');
+  const status = everyone.map((p) => `${dotOf(p)} ${esc(p.name)}${p.id === app.myId ? ' (você)' : ''}: ${pr.done[p.id] ? '✓ confirmou' : `${picksOf(p).length}/${t.slots}`}`).join(' · ');
   const song = getSong(r.song);
   return `<div class="panel" style="--band:${BAND_COLORS[me.team]}">
-    <p class="prep-lead">${song ? `<b>${esc(song.title)}</b> tem ${pr.parts.length} instrumentos` : 'A música tem mais instrumentos'} e a <b>${bandName(r, me.team)}</b> tem ${plural(mates.length, 'pessoa', 'pessoas')}.
-      Marque os <b>${t.slots}</b> que você quer que a banda toque. Os mais marcados pela banda ficam (empate: sorteio).</p>
+    <p class="prep-lead">${song ? `<b>${esc(song.title)}</b> tem ${pr.parts.length} instrumentos` : 'A música tem mais instrumentos'} e cada banda tem ${plural(t.slots, 'pessoa', 'pessoas')}.
+      Marque os <b>${t.slots}</b> que você quer tocar. <b>As duas bandas tocam os mesmos instrumentos</b>: os mais marcados, somando os votos de todo mundo, ficam (empate: sorteio).</p>
     <div class="part-grid">${cards}</div>
     <div class="prep-actions">
       <button class="btn ${doneMe ? 'ready-on' : 'primary'}" data-done="${doneMe ? '0' : '1'}" ${!doneMe && mine.length !== t.slots ? 'disabled' : ''}>${doneMe ? '✓ Confirmado (clique para mudar)' : `Confirmar (${mine.length}/${t.slots})`}</button>
     </div>
     <p class="prep-note">${status}</p>
-    <p class="prep-note">A ${bandName(r, rival)} está escolhendo os instrumentos dela ao mesmo tempo.</p>
   </div>`;
 }
 
@@ -1321,7 +1322,7 @@ function prepClaimHtml(r, pr, me) {
     })
     .join('');
   const setText = t.set.map((k) => PART_LABEL[k]).join(', ');
-  const why = t.needVote ? `A banda escolheu: <b>${setText}</b>${t.tieBroken ? ' (com desempate por sorteio)' : ''}.` : `A banda toca <b>${setText}</b>.`;
+  const why = t.needVote ? `As duas bandas vão tocar: <b>${setText}</b>${t.tieBroken ? ' (com desempate por sorteio)' : ''}.` : `A banda toca <b>${setText}</b>.`;
   const rule = t.exclusive
     ? 'Pegue o seu: <b>quem clicar primeiro fica com ele</b> (dá para trocar por um que estiver livre).'
     : 'A música tem menos instrumentos do que gente na banda, então dá para repetir.';

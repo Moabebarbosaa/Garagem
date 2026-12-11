@@ -883,7 +883,7 @@ function finishGame(room) {
 //   1. vote: cada um vota numa música; a mais votada vence. Empate (ou ninguém votou): sorteio na roleta.
 //   2. roulette: mostra o resultado (com a roleta girando, se teve empate).
 //   3. teamParts: só se a música tem mais instrumentos do que gente na banda (2x2 e 3x3): cada um marca
-//      os instrumentos que quer que a banda toque; os mais marcados ficam (empate: sorteio).
+//      os instrumentos que quer; os mais marcados, somando as duas bandas, ficam para as duas (empate: sorteio).
 //   4. claim: cada um pega um instrumento da banda; quem pega primeiro fica com ele.
 //      No fim do tempo, quem não pegou recebe um dos que sobraram.
 //   5. loading: espera todo mundo terminar de baixar a música e começa a partida.
@@ -1019,21 +1019,25 @@ function afterSong(room) {
   else setPhase(room, 'claim', PREP_MS.claim);
 }
 
+/**
+ * As duas bandas tocam os mesmos instrumentos (disputa justa): os votos de todo mundo, das duas bandas,
+ * contam juntos, e o resultado vale para as duas.
+ */
 function tallyTeamParts(room) {
   const prep = room.prep;
   const parts = bandParts(room.song);
-  for (const team of TEAMS) {
-    const t = prep.teams[team];
-    if (!t.needVote) continue;
+  const voting = TEAMS.filter((team) => prep.teams[team].needVote);
+  if (voting.length) {
+    const slots = Math.min(...voting.map((team) => prep.teams[team].slots));
     const counts = Object.fromEntries(parts.map((k) => [k, 0]));
-    for (const p of prepPlayers(room, team)) for (const k of t.picks[p.id] || []) if (k in counts) counts[k]++;
+    for (const team of voting) for (const p of prepPlayers(room, team)) for (const k of prep.teams[team].picks[p.id] || []) if (k in counts) counts[k]++;
     // embaralha antes de ordenar: quem empata na última vaga é sorteado
     const order = shuffle(parts).sort((a, b) => counts[b] - counts[a]);
-    t.set = order.slice(0, t.slots);
-    const cut = counts[order[t.slots - 1]];
-    t.tieBroken = order.slice(t.slots).some((k) => counts[k] === cut);
     // na ordem dos instrumentos da música (fica mais fácil de achar)
-    t.set.sort((a, b) => parts.indexOf(a) - parts.indexOf(b));
+    const set = order.slice(0, slots).sort((a, b) => parts.indexOf(a) - parts.indexOf(b));
+    const cut = counts[order[slots - 1]];
+    const tieBroken = order.slice(slots).some((k) => counts[k] === cut);
+    for (const team of voting) Object.assign(prep.teams[team], { set: [...set], tieBroken });
   }
   setPhase(room, 'claim', PREP_MS.claim);
 }
