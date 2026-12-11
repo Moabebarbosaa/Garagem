@@ -55,6 +55,7 @@
           </div>
           <p class="hint">Envie um MP3 com a música inteira ou <b>todas as faixas separadas de uma vez</b> (do Moises, por exemplo): guitarra, baixo, teclado e bateria viram instrumentos que os jogadores escolhem, e o jogo monta também a pista Geral. A análise roda neste navegador e leva alguns segundos.</p>
           <ul id="admin-songs" class="admin-songs"></ul>
+          <datalist id="genre-list"></datalist>
         </div>
       </div>
 
@@ -83,15 +84,22 @@
               </select>
             </label>
           </div>
-          <p class="hint">Como no Guitar Hero 3: a carreira é uma sequência de etapas, cada uma num palco. O jogador passa nas músicas da etapa para a plateia pedir <b>bis</b>; passando no bis, abre a próxima etapa (sem bis, abre direto). As estrelas vêm do quanto o jogador acerta: 5 com 98% ou mais, 4 com 90%, 3 com 75%, 2 com 55%. Cada jogador guarda o próprio progresso, separado por dificuldade.</p>
+          <p class="hint">Cada <b>gênero</b> tem a sua carreira: o jogador escolhe o gênero, depois o instrumento (ou a Geral), e toca as etapas daquele gênero. O gênero de cada música é definido na aba Músicas (ou ao enviar). Como no Guitar Hero 3: a carreira é uma sequência de etapas, cada uma num palco. O jogador passa nas músicas da etapa para a plateia pedir <b>bis</b>; passando no bis, abre a próxima etapa (sem bis, abre direto). As estrelas vêm do quanto o jogador acerta: 5 com 98% ou mais, 4 com 90%, 3 com 75%, 2 com 55%. Cada jogador guarda o próprio progresso, separado por instrumento e dificuldade.</p>
+        </div>
+        <div class="panel genre-bar">
+          <label class="field">
+            <span>Gênero que você está montando</span>
+            <select id="career-genre"></select>
+          </label>
+          <p id="genre-info" class="hint"></p>
         </div>
         <div id="tiers-edit" class="tiers-edit"></div>
         <div class="tiers-actions">
           <button id="btn-add-tier" class="btn">+ Nova etapa</button>
         </div>
         <div class="panel unused-box">
-          <h2>Músicas fora da carreira <small id="unused-count"></small></h2>
-          <p class="hint">Continuam no Treino e no Multiplayer. Para pôr uma na carreira, use “Adicionar música” numa etapa.</p>
+          <h2>Músicas deste gênero fora da carreira <small id="unused-count"></small></h2>
+          <p class="hint">Continuam no Treino e no Multiplayer. Para pôr uma na carreira, use “Adicionar música” numa etapa. Só aparecem nas etapas as músicas do gênero escolhido acima.</p>
           <ul id="unused" class="unused"></ul>
         </div>
       </div>
@@ -130,6 +138,10 @@
       <label class="field">
         <span>Banda / artista</span>
         <input id="up-artist-in" maxlength="60" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>Gênero (organiza o Modo Carreira)</span>
+        <input id="up-genre-in" maxlength="30" autocomplete="off" list="genre-list" placeholder="Ex.: Rock, Sertanejo, Metal…">
       </label>
       <div class="modal-actions">
         <button class="btn ghost" data-close>Cancelar</button>

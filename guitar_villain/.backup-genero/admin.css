@@ -1,0 +1,73 @@
+/* Band Hero — painel do admin (usa as cores e componentes de style.css) */
+body.admin-page { overflow: auto; }
+.admin-wrap { position: relative; z-index: 1; width: min(1100px, 100%); margin: 0 auto; padding: 24px 16px 60px; display: flex; flex-direction: column; align-items: center; }
+.admin-wrap > * { width: 100%; }
+.login-panel { width: min(440px, 100%); display: flex; flex-direction: column; gap: 14px; margin-top: 4vh; }
+.login-panel h2 { margin: 0; }
+.login-panel b { color: #fff; }
+
+.tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+.tab {
+  padding: 12px 18px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel);
+  cursor: pointer; font-weight: 700; font-size: 15px; letter-spacing: 0.03em;
+}
+.tab.sel { border-color: var(--accent); background: rgba(255, 46, 99, 0.16); box-shadow: 0 0 0 1px var(--accent) inset; }
+.tab small { color: var(--muted); font-weight: 500; }
+.tab .dirty-dot { color: var(--gold); }
+.tab-body { display: flex; flex-direction: column; gap: 14px; }
+
+.panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.panel-head h2 { margin: 0; flex: 1; }
+.panel .hint b { color: #fff; }
+.dirty { color: var(--gold); font-size: 13px; }
+
+select {
+  background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  color: inherit; font: inherit; font-size: 14px; outline: none; max-width: 100%;
+}
+select:focus { border-color: var(--accent); }
+select option { background: #1c1027; }
+
+/* músicas */
+.admin-songs { margin-top: 14px; }
+.admin-songs li { align-items: center; }
+.admin-songs .play {
+  width: 36px; height: 36px; border-radius: 50%; flex: none; cursor: pointer;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06);
+}
+.admin-songs .play.on { background: var(--accent); border-color: var(--accent); }
+.admin-songs .meta { line-height: 1.6; }
+.admin-songs .stars, .unused .stars, .te-title .stars { color: var(--gold); letter-spacing: 1px; }
+.in-career { color: #fde68a; }
+
+/* carreira */
+.cs-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 6px 0 4px; }
+@media (max-width: 720px) { .cs-grid { grid-template-columns: 1fr; } }
+.tiers-edit { display: flex; flex-direction: column; gap: 14px; }
+.tier-edit { display: flex; flex-direction: column; gap: 12px; }
+.te-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.te-head .tier-num {
+  flex: none; width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+  font-family: var(--display); font-size: 26px; background: linear-gradient(160deg, var(--accent), #7c1d6f);
+}
+.te-head input { flex: 1 1 200px; min-width: 0; padding: 10px 12px; }
+.te-head input[data-f='name'] { font-weight: 700; }
+.te-tools { display: flex; gap: 6px; }
+.te-songs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.te-songs li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 11px; background: var(--panel-2); border: 1px solid var(--line); }
+.te-n { width: 24px; text-align: center; color: var(--muted); font-weight: 700; }
+.te-title { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.te-title small { display: block; color: var(--muted); font-weight: 500; font-size: 12px; }
+.te-empty { color: var(--muted); font-size: 13px; justify-content: center; border-style: dashed !important; background: transparent !important; }
+.te-foot { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.te-foot > select { flex: 1 1 260px; }
+.te-field { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; flex-wrap: wrap; }
+.te-field select { max-width: 320px; }
+.te-none { color: var(--muted); line-height: 1.6; }
+.te-none b { color: #fff; }
+.tiers-actions { display: flex; justify-content: center; }
+.tiers-actions .btn { min-width: 220px; }
+.unused-box h2 { margin-bottom: 4px; }
+.unused { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.unused li { padding: 6px 12px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--line); font-size: 13px; }
+.unused li.hint { border: 0; background: none; padding: 0; }

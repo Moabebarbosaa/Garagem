@@ -2,12 +2,12 @@
 import { AudioEngine } from './audio.js';
 import { Net } from './net.js';
 import { getSong, formatTime, STYLE_LABEL } from './music.js';
-import { buildChart, DIFFS, DIFF_ORDER, PART_LABEL, partsOf, pickPart } from './chart.js';
+import { buildChart, DIFFS, DIFF_ORDER, PARTS, PART_LABEL, partsOf, pickPart } from './chart.js';
 import { Game, ATTACK_INFO, BAND_COLORS } from './game.js';
 import { LANE_COLORS } from './highway.js';
 import { loadSettings, saveSettings, KEY_PRESETS, DEFAULTS, keyLabel, getBest, setBest } from './settings.js';
 import { isUpload, refreshLibrary, libraryState, libraryIds, libraryMeta, uploadStatus, ensureLoaded, onLibraryChange, isAdmin, checkAdmin } from './library.js';
-import { fetchCareer, careerConfig, careerState, careerView, findSong, recordResult, nextUp, minStarsOf } from './career.js';
+import { fetchCareer, careerConfig, careerState, careerView, findSong, recordResult, nextUp, minStarsOf, genreLabel, genreGroup, migrateOldProgress } from './career.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => document.querySelectorAll(s);
@@ -24,6 +24,7 @@ const settings = loadSettings();
 if (!settings.name) settings.name = `Vilão ${10 + Math.floor(Math.random() * 90)}`;
 if (!DIFFS[settings.difficulty]) settings.difficulty = 'medium';
 if (!DIFFS[settings.careerDiff]) settings.careerDiff = settings.difficulty;
+migrateOldProgress(PARTS.includes(settings.instrument) ? settings.instrument : 'full');
 if (![2, 3, 4].includes(settings.bandSize)) settings.bandSize = 2;
 if (!['public', 'private'].includes(settings.roomVis)) settings.roomVis = 'public';
 if (typeof settings.roomName !== 'string') settings.roomName = '';
@@ -59,8 +60,11 @@ const app = {
   previewTimer: null,
   songItems: [],
   careerDiff: settings.careerDiff,
+  careerGenre: typeof settings.careerGenre === 'string' ? settings.careerGenre : null, // gênero escolhido ('' = sem gênero)
+  careerPart: PARTS.includes(settings.careerPart) ? settings.careerPart : null, // instrumento da carreira
+  careerStep: 'genre', // 'genre' → 'part' → 'tiers'
   careerSel: null, // { tierId, songId } escolhida na tela da carreira
-  careerPlay: null, // { tierId, songId, diff } que está tocando
+  careerPlay: null, // { tierId, songId, at: { genre, part, diff } } que está tocando
   encoreNext: null, // bis que acabou de ser liberado
   starting: false,
   roomList: null, // salas abertas (tela do multiplayer); null = ainda não chegou
@@ -230,6 +234,9 @@ window.addEventListener('keydown', (e) => {
     const k = items.indexOf(document.activeElement);
     const next = k < 0 ? 0 : (k + (e.code === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
     items[next].focus();
+  } else if (e.code === 'Escape' && scr === 'screen-career' && app.careerStep !== 'genre' && careerConfig()) {
+    e.preventDefault();
+    careerBack();
   } else if (e.code === 'Escape' && (scr === 'screen-career' || scr === 'screen-multi')) {
     e.preventDefault();
     goHome();
@@ -1352,13 +1359,47 @@ function prepLoadingHtml(r, pr) {
 }
 
 // ================================================================ modo carreira
-const available = (id) => !!libraryMeta(id);
+// O jogador escolhe o gênero, depois o instrumento (ou a Geral) e só então vê as etapas daquela carreira.
+const hasPart = (id, part) => !!libraryMeta(id)?.parts?.some((p) => p.key === part);
+/** Música que conta na carreira com esse instrumento: ainda existe no servidor e tem a pista dele. */
+const availableFor = (part) => (id) => hasPart(id, part);
+const careerAt = () => ({ genre: app.careerGenre, part: app.careerPart, diff: app.careerDiff });
+const PART_ICON = { full: '🎼', guitar: '🎸', bass: '🎸', keys: '🎹', drums: '🥁' };
+const PART_DESC = {
+  full: 'A banda toda: a pista passa de instrumento em instrumento ao longo da música.',
+  guitar: 'Só as notas da guitarra.',
+  bass: 'Só as notas do baixo.',
+  keys: 'Só as notas do teclado.',
+  drums: 'Só a bateria (cada cor é uma peça).',
+};
 
-function openCareer() {
+/** Músicas de uma carreira de gênero (etapas e bis), sem repetir e só as que ainda existem. */
+function groupSongs(group) {
+  const ids = new Set();
+  for (const t of group?.tiers || []) for (const id of [...t.songs, ...(t.encore ? [t.encore] : [])]) if (libraryMeta(id)) ids.add(id);
+  return [...ids];
+}
+
+/** Gêneros que têm alguma música na carreira. */
+function careerGenres(cfg) {
+  // na ordem do admin, com as "Variadas" (músicas sem gênero) por último
+  return (cfg?.genres || []).filter((g) => groupSongs(g).length).sort((a, b) => !a.genre - !b.genre);
+}
+
+/** Instrumentos que dá para escolher num gênero: os que têm pista em pelo menos uma música dele. */
+function genreParts(group) {
+  const ids = groupSongs(group);
+  return PARTS.map((k) => ({ key: k, count: ids.filter((id) => hasPart(id, k)).length }));
+}
+
+function openCareer({ resume = false } = {}) {
   ensureName();
   stopPreview();
   app.mode = 'career';
   app.room = null;
+  // vindo do menu, começa pela escolha do gênero; vindo de uma música, volta para as etapas
+  if (!resume) app.careerStep = 'genre';
+  careerFocus = true;
   setBodyMode();
   show('screen-career');
   renderCareer();
@@ -1368,9 +1409,20 @@ function openCareer() {
   loadLibrary();
 }
 
-function careerViewNow() {
-  return careerView(careerConfig(), app.careerDiff, available);
+/** Esc / "Trocar": volta um passo (etapas → instrumento → gênero). */
+function careerBack() {
+  app.careerStep = app.careerStep === 'tiers' ? 'part' : 'genre';
+  app.careerSel = null;
+  careerFocus = true;
+  stopPreview();
+  renderCareer();
 }
+
+function careerViewNow() {
+  return careerView(careerConfig(), careerAt(), availableFor(app.careerPart));
+}
+
+let careerFocus = false; // põe o foco no cartão escolhido depois do próximo desenho (teclado)
 
 function renderCareer() {
   const cfg = careerConfig();
@@ -1378,38 +1430,163 @@ function renderCareer() {
   const lst = libraryState();
   const tiersEl = $('#career-tiers');
   const detail = $('#career-detail');
+  const pick = $('#career-pick');
+  const layout = (step) => {
+    pick.classList.toggle('hidden', step !== 'pick');
+    $('#career-path').classList.toggle('hidden', step !== 'tiers');
+    $('.career-diff-box').classList.toggle('hidden', step !== 'tiers');
+    $('.career-side').classList.toggle('hidden', step !== 'tiers');
+    $('.career-grid').classList.toggle('hidden', step === 'pick');
+    $('.career-grid').classList.toggle('single', step !== 'tiers');
+  };
+  $('#career-name').textContent = cfg?.name || 'Carreira';
   if (!cfg || lst !== 'ready') {
     const err = cst === 'error' || lst === 'error';
+    layout('msg');
+    $('#career-total').innerHTML = '';
     tiersEl.innerHTML = `<div class="panel career-empty">${err ? 'Não consegui buscar a carreira no servidor. <button class="link" data-retry-career>tentar de novo</button>' : 'Carregando a carreira…'}</div>`;
     detail.innerHTML = '';
     $('#career-diffs').innerHTML = '';
     return;
   }
+  const genres = careerGenres(cfg);
+  if (!genres.length) {
+    layout('msg');
+    $('#career-total').innerHTML = '';
+    tiersEl.innerHTML = `<div class="panel career-empty"><b>A carreira ainda não foi montada.</b><br>${
+      isAdmin()
+        ? 'Monte as etapas de cada gênero no <a class="link" href="admin#carreira" target="_blank">painel do admin</a>.'
+        : 'Peça para o admin montar as etapas no painel do admin. Enquanto isso, dá para jogar no Treino.'
+    }</div>`;
+    detail.innerHTML = '';
+    return;
+  }
+
+  // gênero e instrumento ainda valem? (o admin pode ter mudado a carreira)
+  const group = genres.find((g) => g.genre === app.careerGenre) || null;
+  const parts = group ? genreParts(group) : [];
+  const partOk = !!parts.find((p) => p.key === app.careerPart && p.count);
+  if (!group && app.careerStep !== 'genre') app.careerStep = 'genre';
+  else if (!partOk && app.careerStep === 'tiers') app.careerStep = 'part';
+
+  if (app.careerStep === 'genre') return renderGenrePick(cfg, genres, layout);
+  if (app.careerStep === 'part') return renderPartPick(cfg, group, parts, layout);
+  layout('tiers');
+  renderCareerTiers(cfg, group);
+}
+
+/** Progresso de um gênero com um instrumento na dificuldade atual. */
+function progressOf(cfg, genre, part) {
+  return careerView(cfg, { genre, part, diff: app.careerDiff }, availableFor(part));
+}
+
+function focusPicked() {
+  if (!careerFocus) return;
+  careerFocus = false;
+  requestAnimationFrame(() => ($('#career-pick .pick-card.last:not(:disabled)') || $('#career-pick .pick-card:not(:disabled)'))?.focus());
+}
+
+function renderGenrePick(cfg, genres, layout) {
+  layout('pick');
+  $('#career-total').innerHTML = '';
+  $('#career-pick').innerHTML = `<h2>1. Escolha o gênero</h2>
+    <p class="hint">Cada gênero é uma carreira com as suas etapas. Depois você escolhe o instrumento.</p>
+    <div class="pick-grid">${genres
+      .map((g) => {
+        const n = groupSongs(g).length;
+        const tiers = g.tiers.filter((t) => t.songs.length || t.encore).length;
+        // melhor progresso entre os instrumentos, na dificuldade atual
+        const best = PARTS.map((k) => ({ k, v: progressOf(cfg, g.genre, k) })).filter((x) => x.v.total).sort((a, b) => b.v.done - a.v.done)[0];
+        const prog = best && best.v.done
+          ? `<span class="pc-prog ${best.v.finished ? 'done' : ''}">${best.v.finished ? '🏆 completa' : `${best.v.done}/${best.v.total} etapas`} · ${PART_LABEL[best.k]}, ${DIFFS[app.careerDiff].label}</span>`
+          : '';
+        return `<button class="pick-card ${g.genre === app.careerGenre ? 'last' : ''}" data-genre="${esc(g.genre)}">
+          <span class="pc-name">${esc(genreLabel(g.genre))}</span>
+          <span class="pc-sub">${tiers} ${tiers === 1 ? 'etapa' : 'etapas'} · ${n} ${n === 1 ? 'música' : 'músicas'}</span>${prog}
+        </button>`;
+      })
+      .join('')}</div>`;
+  focusPicked();
+}
+
+function renderPartPick(cfg, group, parts, layout) {
+  layout('pick');
+  $('#career-total').innerHTML = '';
+  $('#career-pick').innerHTML = `<h2>2. Escolha o instrumento · ${esc(genreLabel(group.genre))}</h2>
+    <p class="hint">A carreira inteira é tocada com este instrumento, e o progresso fica separado por instrumento. <button class="link" data-career-back>← trocar o gênero</button></p>
+    <div class="pick-grid">${parts
+      .map(({ key, count }) => {
+        const v = count ? progressOf(cfg, group.genre, key) : null;
+        const prog = v?.done ? `<span class="pc-prog ${v.finished ? 'done' : ''}">${v.finished ? '🏆 completa' : `${v.done}/${v.total} etapas`} no ${DIFFS[app.careerDiff].label}</span>` : '';
+        const sub = count ? `${PART_DESC[key]}<br>${count} ${count === 1 ? 'música' : 'músicas'}` : 'Nenhuma música deste gênero tem esse instrumento.';
+        return `<button class="pick-card ${key === app.careerPart ? 'last' : ''}" data-cpart="${key}" ${count ? '' : 'disabled'}>
+          <span class="pc-icon">${PART_ICON[key]}</span>
+          <span class="pc-name">${PART_LABEL[key]}</span>
+          <span class="pc-sub">${sub}</span>${prog}
+        </button>`;
+      })
+      .join('')}</div>`;
+  focusPicked();
+}
+
+$('#career-pick').addEventListener('click', (e) => {
+  if (e.target.closest('[data-career-back]')) return careerBack();
+  const g = e.target.closest('[data-genre]');
+  if (g) {
+    app.careerGenre = g.dataset.genre;
+    settings.careerGenre = app.careerGenre;
+    saveSettings(settings);
+    app.careerStep = 'part';
+    app.careerSel = null;
+    careerFocus = true;
+    return renderCareer();
+  }
+  const p = e.target.closest('[data-cpart]');
+  if (p && !p.disabled) {
+    app.careerPart = p.dataset.cpart;
+    settings.careerPart = app.careerPart;
+    saveSettings(settings);
+    app.careerStep = 'tiers';
+    app.careerSel = null;
+    renderCareer();
+    $('#screen-career').scrollTop = 0;
+  }
+});
+
+$('#career-path').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-change]');
+  if (!b) return;
+  app.careerStep = b.dataset.change;
+  app.careerSel = null;
+  careerFocus = true;
+  stopPreview();
+  renderCareer();
+});
+
+function renderCareerTiers(cfg, group) {
+  const tiersEl = $('#career-tiers');
+  const detail = $('#career-detail');
   const view = careerViewNow();
-  // sem etapas: só o aviso, sem a escolha de dificuldade nem o painel da música
-  $('.career-diff-box').classList.toggle('hidden', !view.total);
-  $('.career-side').classList.toggle('hidden', !view.total);
-  $('.career-grid').classList.toggle('single', !view.total);
-  $('#career-name').textContent = cfg.name || 'Carreira';
+  const avail = availableFor(app.careerPart);
+  $('#career-path').innerHTML = `
+    <div class="cp-item"><span>Gênero</span><b>${esc(genreLabel(group.genre))}</b><button class="link" data-change="genre">trocar</button></div>
+    <div class="cp-item"><span>Instrumento</span><b>${PART_ICON[app.careerPart]} ${PART_LABEL[app.careerPart]}</b><button class="link" data-change="part">trocar</button></div>`;
   $('#career-total').innerHTML = view.total
     ? `<span class="big">${view.done}/${view.total}</span> etapas<br><span class="stars">★</span> ${view.stars}/${view.maxStars}`
     : '';
   $('#career-diffs').innerHTML = DIFF_ORDER.map((d) => {
-    const v = careerView(cfg, d, available);
+    const v = careerView(cfg, { ...careerAt(), diff: d }, avail);
     return `<button data-cdiff="${d}" class="${d === app.careerDiff ? 'sel' : ''}">${DIFFS[d].label}<small>${v.total ? (v.finished ? '🏆 completa' : `${v.done}/${v.total} etapas`) : '—'}</small></button>`;
   }).join('');
   const need = minStarsOf(cfg);
   $('#career-rule').textContent =
     need > 1
-      ? `Para uma música contar, termine sem ser vaiado e com pelo menos ${need} estrelas. O progresso é guardado neste navegador, separado por dificuldade.`
-      : 'Para uma música contar, termine sem ser vaiado. O progresso é guardado neste navegador, separado por dificuldade.';
+      ? `Para uma música contar, termine sem ser vaiado e com pelo menos ${need} estrelas. O progresso é guardado neste navegador, separado por instrumento e dificuldade.`
+      : 'Para uma música contar, termine sem ser vaiado. O progresso é guardado neste navegador, separado por instrumento e dificuldade.';
 
   if (!view.total) {
-    tiersEl.innerHTML = `<div class="panel career-empty"><b>A carreira ainda não foi montada.</b><br>${
-      isAdmin()
-        ? 'Monte as etapas no <a class="link" href="admin#carreira" target="_blank">painel do admin</a>.'
-        : 'Peça para o admin montar as etapas no painel do admin. Enquanto isso, dá para jogar no Treino.'
-    }</div>`;
+    // não deveria acontecer (o instrumento só aparece se alguma música tem a pista), mas por garantia
+    tiersEl.innerHTML = `<div class="panel career-empty">Nenhuma música desta carreira tem ${PART_LABEL[app.careerPart]}. <button class="link" data-change-part>Escolher outro instrumento</button></div>`;
     detail.innerHTML = '';
     return;
   }
@@ -1466,20 +1643,19 @@ function renderCareerDetail(view) {
   prefetch(sel);
   const song = getSong(sel);
   const st = uploadStatus(row.id);
-  const part = pickPart(song, settings.instrument || 'full');
-  const parts = partsOf(song);
+  const part = song.pending ? app.careerPart : pickPart(song, app.careerPart);
   const status = song.pending
     ? st.state === 'error'
       ? `<p class="up-error">⚠️ ${esc(st.error || 'Não consegui baixar a música.')} <button class="link" data-retry-song="${row.id}">tentar de novo</button></p>`
       : `<p class="hint">Baixando a música… ${Math.round(st.progress * 100)}%</p>`
     : '';
   const notes = song.pending ? '' : ` · ${buildChart(song, app.careerDiff, part).total} notas`;
+  const partStars = song.parts?.[part]?.stars || libraryMeta(row.id)?.parts?.find((p) => p.key === part)?.stars || song.stars || 0;
   detail.innerHTML = `
     <span class="kicker">Etapa ${tier.number} · ${esc(tier.name)}${row.encore ? ' · BIS' : ''}</span>
     <h3 class="cd-title">${esc(song.title)}</h3>
     <p class="muted">${esc(song.artist || 'Artista desconhecido')}</p>
-    <p class="cd-meta">${song.bpm} BPM · ${formatTime(song.duration)}${notes} no ${DIFFS[app.careerDiff].label}<br>Dificuldade da música: <span class="stars">${stars(song.parts?.[part]?.stars || song.stars || 0)}</span></p>
-    ${parts.length > 1 ? `<div class="field"><span>Seu instrumento</span><div class="seg cd-parts" style="grid-template-columns:repeat(${parts.length},1fr)">${partButtons(song, part)}</div></div>` : ''}
+    <p class="cd-meta">${song.bpm ? `${song.bpm} BPM · ` : ''}${formatTime(song.duration || 0)}${notes} no ${DIFFS[app.careerDiff].label}<br>${PART_LABEL[part]}: <span class="stars">${stars(partStars)}</span></p>
     <div class="cd-best">${row.res ? `Sua melhor: <span class="stars">${stars(row.res.stars)}</span> · ${Number(row.res.score).toLocaleString('pt-BR')} pontos` : 'Você ainda não passou nesta música.'}</div>
     ${status}
     <button id="btn-career-play" class="btn primary big" ${song.pending || app.starting ? 'disabled' : ''}>${row.encore ? 'Tocar o bis!' : 'Tocar!'}</button>
@@ -1504,7 +1680,8 @@ function pickCareerSong(li) {
   if (matchMedia('(max-width: 900px)').matches) $('.career-side').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 $('#career-tiers').addEventListener('click', (e) => {
-  if (e.target.closest('[data-retry-career]')) return openCareer();
+  if (e.target.closest('[data-retry-career]')) return openCareer({ resume: true });
+  if (e.target.closest('[data-change-part]')) return careerBack();
   const li = e.target.closest('li[data-song]');
   if (li) pickCareerSong(li);
 });
@@ -1519,29 +1696,24 @@ $('#career-tiers').addEventListener('keydown', (e) => {
 $('#career-detail').addEventListener('click', (e) => {
   const retry = e.target.closest('[data-retry-song]');
   if (retry) return ensureLoaded(retry.dataset.retrySong, audio.ensure()).catch(() => {});
-  const b = e.target.closest('[data-part]');
-  if (b && !b.disabled) {
-    settings.instrument = b.dataset.part;
-    saveSettings(settings);
-    return renderCareer();
-  }
   if (e.target.closest('#btn-career-play')) startCareerSong(app.careerSel.tierId, app.careerSel.songId);
 });
 
-async function startCareerSong(tierId, songId) {
+/** Toca uma música da carreira. at = { genre, part, diff } (padrão: o que está escolhido na tela). */
+async function startCareerSong(tierId, songId, at = careerAt()) {
   const cfg = careerConfig();
   if (!cfg || app.starting) return;
-  const found = findSong(careerView(cfg, app.careerDiff, available), tierId, songId);
+  const found = findSong(careerView(cfg, at, availableFor(at.part)), tierId, songId);
   if (!found) return toast('Essa música ainda não está liberada.');
   app.starting = true;
   try {
     const song = await ensureLoaded(songId, audio.ensure());
     app.mode = 'career';
     setBodyMode();
-    app.careerPlay = { tierId, songId, diff: app.careerDiff };
+    app.careerPlay = { tierId, songId, at: { ...at } };
     app.careerSel = { tierId, songId };
-    const part = pickPart(song, settings.instrument || 'full');
-    const chart = buildChart(song, app.careerDiff, part);
+    const part = pickPart(song, at.part);
+    const chart = buildChart(song, at.diff, part);
     const ctx = audio.ensure();
     launchGame({ song, chart, part, mode: 'solo', allowNoFail: false, opponents: [], battle: false, startCtx: ctx.currentTime + 3.2 });
   } catch (err) {
@@ -1688,8 +1860,8 @@ function resumeGame() {
 
 function restart() {
   if (app.mode === 'career' && app.careerPlay) {
-    app.careerDiff = app.careerPlay.diff;
-    startCareerSong(app.careerPlay.tierId, app.careerPlay.songId);
+    const cp = app.careerPlay;
+    startCareerSong(cp.tierId, cp.songId, cp.at);
   } else startSolo();
 }
 
@@ -1709,7 +1881,7 @@ $('#btn-quit').onclick = () => {
     renderMulti();
     show('screen-multi');
   } else if (app.mode === 'career') {
-    openCareer();
+    openCareer({ resume: true });
   } else {
     show('screen-room');
     renderRoom();
@@ -1784,7 +1956,7 @@ function showSoloResults(stats, song, part = app.part) {
 function showCareerResults(stats, song, part) {
   const cp = app.careerPlay;
   const cfg = careerConfig();
-  const ev = recordResult(cfg, cp.diff, cp.tierId, cp.songId, stats, available);
+  const ev = recordResult(cfg, cp.at, cp.tierId, cp.songId, stats, availableFor(cp.at.part));
   const need = minStarsOf(cfg);
   const news = [];
   let title;
@@ -1800,12 +1972,15 @@ function showCareerResults(stats, song, part) {
   if (ev.encore) news.push(`🔥 A plateia quer mais! Bis liberado: <b>${esc(encoreMeta?.title || 'bis')}</b>`);
   if (ev.tierDone && !ev.finished) news.push(`✅ Etapa <b>${esc(ev.tierDone)}</b> concluída`);
   if (ev.nextTier) news.push(`🎸 Nova etapa liberada: <b>${esc(ev.nextTier.name)}</b>${ev.nextTier.venue ? ` — 📍 ${esc(ev.nextTier.venue)}` : ''}`);
-  if (ev.finished) news.push(`🏆 Você completou a carreira no ${DIFFS[cp.diff].label}! Que tal tentar no ${DIFFS[DIFF_ORDER[Math.min(3, DIFF_ORDER.indexOf(cp.diff) + 1)]].label}?`);
+  if (ev.finished) {
+    const harder = DIFF_ORDER[DIFF_ORDER.indexOf(cp.at.diff) + 1];
+    news.push(`🏆 Você completou a carreira de ${esc(genreLabel(cp.at.genre))} na ${PART_LABEL[cp.at.part]}, no ${DIFFS[cp.at.diff].label}! ${harder ? `Que tal tentar no ${DIFFS[harder].label} ou com outro instrumento?` : 'Que tal com outro instrumento?'}`);
+  }
   const cn = $('#career-news');
   cn.innerHTML = news.map((n) => `<li>${n}</li>`).join('');
   cn.classList.toggle('hidden', !news.length);
   $('#results-title').textContent = title;
-  $('#results-song').textContent = `${song.title}${song.artist ? ` — ${song.artist}` : ''} · Carreira, ${DIFFS[cp.diff].label}`;
+  $('#results-song').textContent = `${song.title}${song.artist ? ` — ${song.artist}` : ''} · Carreira ${genreLabel(cp.at.genre)}, ${PART_LABEL[cp.at.part]}, ${DIFFS[cp.at.diff].label}`;
   $('#results-body').innerHTML = rankingHtml([{ name: settings.name, color: settings.color, ...stats, instrument: part, record: ev.passed && ev.best }], { numbered: false, inst: partsOf(song).length > 1 });
   app.encoreNext = ev.encore;
   app.careerSel = ev.encore ? { ...ev.encore } : { tierId: cp.tierId, songId: cp.songId };
@@ -1863,11 +2038,10 @@ $('#btn-again').onclick = () => restart();
 $('#btn-encore').onclick = () => {
   const e = app.encoreNext;
   if (!e) return;
-  app.careerDiff = app.careerPlay?.diff || app.careerDiff;
-  startCareerSong(e.tierId, e.songId);
+  startCareerSong(e.tierId, e.songId, app.careerPlay?.at);
 };
 $('#btn-back-room').onclick = () => {
-  if (app.mode === 'career') return openCareer();
+  if (app.mode === 'career') return openCareer({ resume: true });
   if (!app.mode) return goHome();
   show('screen-room');
   renderRoom();

@@ -39,6 +39,14 @@ select option { background: #1c1027; }
 .admin-songs .meta { line-height: 1.6; }
 .admin-songs .stars, .unused .stars, .te-title .stars { color: var(--gold); letter-spacing: 1px; }
 .in-career { color: #fde68a; }
+.admin-songs input[data-f="genre"] { flex: 0 1 150px; }
+.genre-tag { color: #c4b5fd; }
+.genre-tag.none { color: var(--muted); font-style: italic; }
+.genre-bar { display: flex; gap: 18px; align-items: end; flex-wrap: wrap; }
+.genre-bar .field { flex: 0 1 360px; margin: 0; }
+.genre-bar .field select { width: 100%; }
+.genre-bar .hint { flex: 1 1 260px; margin: 0 0 6px; }
+.te-warn { color: var(--gold); font-size: 12px; }
 
 /* carreira */
 .cs-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 6px 0 4px; }

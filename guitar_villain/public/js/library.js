@@ -111,8 +111,10 @@ export async function adminFetch(url, opts = {}) {
   return r;
 }
 
-export async function renameSong(id, title, artist) {
-  const r = await fetch(`/api/songs/${id}`, { method: 'PATCH', headers: adminHeaders({ 'content-type': 'application/json' }), body: JSON.stringify({ title, artist }) });
+/** Muda título, artista e (se vier) gênero de uma música. */
+export async function renameSong(id, title, artist, genre) {
+  const body = genre === undefined ? { title, artist } : { title, artist, genre };
+  const r = await fetch(`/api/songs/${id}`, { method: 'PATCH', headers: adminHeaders({ 'content-type': 'application/json' }), body: JSON.stringify(body) });
   const reply = await r.json().catch(() => ({}));
   if (r.status === 403) setToken(null);
   if (!r.ok) throw new Error(reply.error || 'Não consegui renomear.');

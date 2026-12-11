@@ -17,6 +17,7 @@ const preview = { id: null, timer: null }; // música tocando a prévia na lista
 let careerSaved = null; // carreira como está no servidor
 let draft = null; // o que o admin está editando
 let dirty = false;
+let curGenre = null; // gênero cuja carreira o admin está montando ('' = músicas sem gênero)
 ['pointerdown', 'keydown'].forEach((ev) => window.addEventListener(ev, () => audio.ensure(), { capture: true }));
 
 let toastTimer;
@@ -34,6 +35,48 @@ function songStars(meta) {
   return p?.stars || meta?.stars || 0;
 }
 const songTitle = (id) => libraryMeta(id)?.title || 'Música apagada';
+
+// ================================================================ gêneros
+const GENRE_SUGGESTIONS = ['Rock', 'Hard Rock', 'Metal', 'Punk', 'Pop', 'Pop Rock', 'Indie', 'MPB', 'Sertanejo', 'Samba', 'Pagode', 'Forró', 'Axé', 'Funk', 'Rap', 'Reggae', 'Blues', 'Jazz', 'Eletrônica', 'Gospel'];
+const genreOf = (id) => libraryMeta(id)?.genre || '';
+const genreName = (g) => g || 'Sem gênero';
+const lower = (g) => (g || '').toLocaleLowerCase('pt-BR');
+
+/** Gêneros que existem: os das músicas e os que já têm carreira ('' por último, só se for usado). */
+function allGenres() {
+  const out = new Map();
+  for (const id of libraryIds()) out.set(lower(genreOf(id)), genreOf(id));
+  for (const g of draft?.genres || []) if (!out.has(lower(g.genre))) out.set(lower(g.genre), g.genre);
+  return [...out.values()].sort((a, b) => (!a) - (!b) || a.localeCompare(b, 'pt-BR'));
+}
+
+/** Sugestões do campo de gênero: os que já existem e os mais comuns. */
+function renderGenreList() {
+  const used = allGenres().filter(Boolean);
+  const seen = new Set(used.map(lower));
+  const all = [...used, ...GENRE_SUGGESTIONS.filter((g) => !seen.has(lower(g)))];
+  const html = all.map((g) => `<option value="${esc(g)}"></option>`).join('');
+  if ($('#genre-list').innerHTML !== html) $('#genre-list').innerHTML = html;
+}
+
+/** Carreira no formato 1 (uma lista de etapas só) vira um gênero sem nome. */
+function normalizeCareer(c) {
+  const out = { ...c, genres: Array.isArray(c?.genres) ? c.genres : Array.isArray(c?.tiers) ? [{ genre: '', tiers: c.tiers }] : [] };
+  delete out.tiers;
+  return out;
+}
+
+/** A carreira do gênero escolhido (create: cria se ainda não existe). */
+function curGroup(create = false) {
+  if (!draft) return null;
+  let g = draft.genres.find((x) => x.genre === curGenre);
+  if (!g && create) {
+    g = { genre: curGenre, tiers: [] };
+    draft.genres.push(g);
+  }
+  return g || null;
+}
+const curTiers = () => curGroup()?.tiers || [];
 
 // ================================================================ login e abas
 function renderAuth() {
@@ -107,7 +150,8 @@ function renderSongs() {
     return;
   }
   // só redesenha se algo mudou e ninguém está digitando (senão apaga o que o admin escreveu)
-  const sig = ids.map((id) => `${id}:${libraryMeta(id)?.title}:${libraryMeta(id)?.artist}:${careerUse(id)}:${preview.id === id}`).join('|') + `|${!!careerSaved}`;
+  renderGenreList();
+  const sig = ids.map((id) => `${id}:${libraryMeta(id)?.title}:${libraryMeta(id)?.artist}:${genreOf(id)}:${careerUse(id)}:${preview.id === id}`).join('|') + `|${!!careerSaved}`;
   if (sig === songsSig) return;
   if (list.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
   songsSig = sig;
@@ -121,9 +165,10 @@ function renderSongs() {
             <button class="play ${preview.id === id ? 'on' : ''}" data-act="play" title="Ouvir prévia">${preview.id === id ? '■' : '▶'}</button>
             <input data-f="title" value="${esc(m.title || '')}" maxlength="60" aria-label="Título">
             <input data-f="artist" value="${esc(m.artist || '')}" maxlength="60" placeholder="Artista" aria-label="Artista">
+            <input data-f="genre" value="${esc(m.genre || '')}" maxlength="30" placeholder="Gênero" aria-label="Gênero" list="genre-list">
             <button class="btn small" data-act="save">Salvar</button>
             <button class="btn small danger" data-act="del">Apagar</button>
-            <span class="meta">${parts || '—'}<br>${Math.round(m.bpm || 0)} BPM · ${formatTime(m.duration || 0)}${use ? ` · <span class="in-career">🏆 ${esc(use)}</span>` : ''}</span>
+            <span class="meta">${parts || '—'}<br>${m.genre ? `<span class="genre-tag">${esc(m.genre)}</span>` : '<span class="genre-tag none">sem gênero</span>'} · ${Math.round(m.bpm || 0)} BPM · ${formatTime(m.duration || 0)}${use ? ` · <span class="in-career">🏆 ${esc(use)}</span>` : ''}</span>
           </li>`;
         })
         .join('')
@@ -138,9 +183,12 @@ $('#admin-songs').addEventListener('click', async (e) => {
   try {
     if (b.dataset.act === 'play') return togglePreview(id);
     if (b.dataset.act === 'save') {
-      await renameSong(id, li.querySelector('[data-f="title"]').value, li.querySelector('[data-f="artist"]').value);
+      const before = genreOf(id);
+      await renameSong(id, li.querySelector('[data-f="title"]').value, li.querySelector('[data-f="artist"]').value, li.querySelector('[data-f="genre"]').value);
       songsSig = '';
-      toast('Salvo.');
+      const after = genreOf(id);
+      toast(before !== after && careerUse(id) ? `Salvo. A música continua nas etapas de ${genreName(before)}; tire de lá se quiser.` : 'Salvo.', 4000);
+      renderCareerEditor();
     } else if (!b.dataset.confirm) {
       // apagar pede um segundo clique
       b.dataset.confirm = '1';
@@ -257,6 +305,8 @@ function openUpload(files) {
   const guess = single ? tagsFromFileName(files[0].name) : {};
   $('#up-title-in').value = guess.title || '';
   $('#up-artist-in').value = guess.artist || '';
+  $('#up-genre-in').value = '';
+  renderGenreList();
   $('#up-error').classList.add('hidden');
   $('#up-result').classList.add('hidden');
   $('#btn-up-save').disabled = true;
@@ -415,6 +465,7 @@ $('#btn-up-save').onclick = async () => {
   if (!up.session || !up.res || up.busy || !up.enabled?.length) return;
   const title = $('#up-title-in').value.trim() || 'Música sem nome';
   const artist = $('#up-artist-in').value.trim();
+  const genre = $('#up-genre-in').value.trim();
   stopMetronome();
   up.busy = true;
   const btn = $('#btn-up-save');
@@ -425,6 +476,7 @@ $('#btn-up-save').onclick = async () => {
   const token = up.token;
   try {
     const data = packSong(up.session, up.res, title, artist, up.enabled);
+    if (genre) data.genre = genre;
     const meta = await uploadSong(up.session, data, (p) => upProgress(p, `Enviando para o servidor… ${Math.round(p * 100)}%`));
     if (token !== up.token) return;
     up.busy = false;
@@ -444,8 +496,8 @@ async function loadCareer() {
   try {
     const r = await fetch('/api/career', { cache: 'no-store' });
     const { career } = await r.json();
-    careerSaved = career;
-    if (!dirty) draft = structuredClone(career);
+    careerSaved = normalizeCareer(career);
+    if (!dirty) draft = structuredClone(careerSaved);
     renderCareerEditor();
   } catch {
     toast('Não consegui buscar a carreira no servidor.');
@@ -464,20 +516,22 @@ window.addEventListener('beforeunload', (e) => {
   e.returnValue = '';
 });
 
-/** Em que etapa(s) a música está (no que já foi salvo). */
+/** Em que etapa(s) a música está (no que o admin está editando). */
 function careerUse(id) {
   const c = draft || careerSaved;
   if (!c) return '';
   const out = [];
-  c.tiers.forEach((t, i) => {
-    if (t.songs.includes(id)) out.push(`Etapa ${i + 1}`);
-    if (t.encore === id) out.push(`bis da etapa ${i + 1}`);
-  });
-  return out.join(', ');
+  for (const g of c.genres || []) {
+    g.tiers.forEach((t, i) => {
+      if (t.songs.includes(id)) out.push(`${genreName(g.genre)}, etapa ${i + 1}`);
+      if (t.encore === id) out.push(`${genreName(g.genre)}, bis da etapa ${i + 1}`);
+    });
+  }
+  return out.join(' · ');
 }
 
 function removeSongFrom(c, id) {
-  for (const t of c.tiers) {
+  for (const t of (c.genres || []).flatMap((g) => g.tiers)) {
     t.songs = t.songs.filter((s) => s !== id);
     if (t.encore === id) t.encore = null;
     t.required = Math.min(t.required || 0, t.songs.length) || (t.songs.length ? 1 : 0);
@@ -486,24 +540,57 @@ function removeSongFrom(c, id) {
 
 const newId = () => 't' + Math.random().toString(16).slice(2, 10);
 
+/** Escolha do gênero que o admin está montando. */
+function renderGenreBar() {
+  const genres = allGenres();
+  if (curGenre === null || !genres.includes(curGenre)) {
+    // começa pelo primeiro gênero que tem música; sem nenhum, as músicas sem gênero
+    curGenre = genres.find((g) => libraryIds().some((id) => genreOf(id) === g)) ?? genres[0] ?? '';
+  }
+  const list = genres.includes(curGenre) ? genres : [...genres, curGenre];
+  const sel = $('#career-genre');
+  const html = list
+    .map((g) => {
+      const n = libraryIds().filter((id) => genreOf(id) === g).length;
+      const t = draft.genres.find((x) => x.genre === g)?.tiers.length || 0;
+      return `<option value="${esc(g)}" ${g === curGenre ? 'selected' : ''}>${esc(genreName(g))} · ${n} ${n === 1 ? 'música' : 'músicas'} · ${t ? `${t} ${t === 1 ? 'etapa' : 'etapas'}` : 'sem carreira'}</option>`;
+    })
+    .join('');
+  if (sel.innerHTML !== html) sel.innerHTML = html;
+  sel.value = curGenre;
+  const n = libraryIds().filter((id) => genreOf(id) === curGenre).length;
+  $('#genre-info').innerHTML = !n
+    ? `Nenhuma música com o gênero <b>${esc(genreName(curGenre))}</b>. Defina o gênero das músicas na aba Músicas.`
+    : curGenre
+      ? `Só as músicas de <b>${esc(curGenre)}</b> entram nas etapas deste gênero. Os jogadores veem o gênero assim que ele tiver uma etapa com música.`
+      : 'Músicas que ainda não têm gênero. Para organizar melhor, defina o gênero delas na aba Músicas.';
+}
+
+$('#career-genre').addEventListener('change', (e) => {
+  curGenre = e.target.value;
+  forceRender();
+});
+
 function renderCareerEditor() {
   if (!draft) return;
   const nameIn = $('#career-name-in');
   if (document.activeElement !== nameIn) nameIn.value = draft.name || '';
   $('#career-min').value = String(draft.minStars || 0);
+  renderGenreBar();
   const box = $('#tiers-edit');
   const focused = box.contains(document.activeElement) && document.activeElement.matches('input');
   if (focused) return; // não apaga o que o admin está digitando
-  const ids = libraryIds();
+  const ids = libraryIds().filter((id) => genreOf(id) === curGenre); // só as músicas deste gênero
+  const tiers = curTiers();
   const where = new Map(); // música → etapas em que aparece
-  draft.tiers.forEach((t, i) => [...t.songs, ...(t.encore ? [t.encore] : [])].forEach((id) => where.set(id, [...(where.get(id) || []), i + 1])));
+  tiers.forEach((t, i) => [...t.songs, ...(t.encore ? [t.encore] : [])].forEach((id) => where.set(id, [...(where.get(id) || []), i + 1])));
   const option = (id, k) => {
     const m = libraryMeta(id) || {};
     const other = (where.get(id) || []).filter((n) => n !== k + 1);
     return `<option value="${id}">${esc(m.title || id)}${m.artist ? ` — ${esc(m.artist)}` : ''} · ${stars(songStars(m))}${other.length ? ` (já na etapa ${other.join(', ')})` : ''}</option>`;
   };
-  box.innerHTML = draft.tiers.length
-    ? draft.tiers
+  box.innerHTML = tiers.length
+    ? tiers
         .map((t, k) => {
           const inTier = new Set([...t.songs, ...(t.encore ? [t.encore] : [])]);
           const free = ids.filter((id) => !inTier.has(id));
@@ -517,7 +604,7 @@ function renderCareerEditor() {
               <input data-f="venue" value="${esc(t.venue || '')}" maxlength="40" placeholder="Local do show (ex.: Bar da Esquina)" aria-label="Local">
               <div class="te-tools">
                 <button class="btn small" data-act="up" title="Subir a etapa" ${k === 0 ? 'disabled' : ''}>↑</button>
-                <button class="btn small" data-act="down" title="Descer a etapa" ${k === draft.tiers.length - 1 ? 'disabled' : ''}>↓</button>
+                <button class="btn small" data-act="down" title="Descer a etapa" ${k === tiers.length - 1 ? 'disabled' : ''}>↓</button>
                 <button class="btn small danger" data-act="del">Apagar etapa</button>
               </div>
             </div>
@@ -527,7 +614,7 @@ function renderCareerEditor() {
                   const m = libraryMeta(id) || {};
                   return `<li data-s="${i}">
                     <span class="te-n">${i + 1}</span>
-                    <span class="te-title">${esc(m.title || 'Música apagada')}<small>${esc(m.artist || 'Artista desconhecido')} · <span class="stars">${stars(songStars(m))}</span> · ${formatTime(m.duration || 0)}</small></span>
+                    <span class="te-title">${esc(m.title || 'Música apagada')}<small>${esc(m.artist || 'Artista desconhecido')} · <span class="stars">${stars(songStars(m))}</span> · ${formatTime(m.duration || 0)}${m.title && genreOf(id) !== curGenre ? ` · <span class="te-warn">⚠ o gênero dela agora é ${esc(genreName(genreOf(id)))}</span>` : ''}</small></span>
                     <button class="btn small" data-act="s-up" title="Subir" ${i === 0 ? 'disabled' : ''}>↑</button>
                     <button class="btn small" data-act="s-down" title="Descer" ${i === n - 1 ? 'disabled' : ''}>↓</button>
                     <button class="btn small" data-act="s-del" title="Tirar da etapa">×</button>
@@ -537,7 +624,7 @@ function renderCareerEditor() {
               ${n ? '' : '<li class="te-empty">Nenhuma música nesta etapa ainda.</li>'}
             </ol>
             <div class="te-foot">
-              <select data-act="add-song" ${free.length ? '' : 'disabled'}><option value="">${free.length ? '+ Adicionar música…' : 'Todas as músicas já estão nesta etapa'}</option>${free.map((id) => option(id, k)).join('')}</select>
+              <select data-act="add-song" ${free.length ? '' : 'disabled'}><option value="">${free.length ? `+ Adicionar música de ${esc(genreName(curGenre))}…` : ids.length ? 'Todas as músicas deste gênero já estão nesta etapa' : 'Nenhuma música deste gênero'}</option>${free.map((id) => option(id, k)).join('')}</select>
               <label class="te-field">🔥 Bis
                 <select data-f="encore"><option value="">Sem bis</option>${encoreFree.map((id) => option(id, k).replace(`value="${id}"`, `value="${id}" ${id === t.encore ? 'selected' : ''}`)).join('')}</select>
               </label>
@@ -549,14 +636,14 @@ function renderCareerEditor() {
           </div>`;
         })
         .join('')
-    : '<div class="panel te-none">A carreira ainda não tem etapas. Clique em <b>Montar automaticamente</b> para o jogo dividir as músicas em etapas, da mais fácil para a mais difícil, ou em <b>+ Nova etapa</b> para montar do seu jeito.</div>';
+    : `<div class="panel te-none">A carreira de <b>${esc(genreName(curGenre))}</b> ainda não tem etapas. Clique em <b>Montar automaticamente</b> para o jogo dividir as músicas deste gênero em etapas, da mais fácil para a mais difícil, ou em <b>+ Nova etapa</b> para montar do seu jeito.</div>`;
 
   const used = new Set(where.keys());
   const unused = ids.filter((id) => !used.has(id));
   $('#unused-count').textContent = `(${unused.length})`;
   $('#unused').innerHTML = unused.length
     ? unused.map((id) => `<li>${esc(songTitle(id))} <span class="stars">${stars(songStars(libraryMeta(id)))}</span></li>`).join('')
-    : `<li class="hint">${ids.length ? 'Todas as músicas estão na carreira.' : 'Nenhuma música enviada ainda.'}</li>`;
+    : `<li class="hint">${ids.length ? 'Todas as músicas deste gênero estão na carreira.' : 'Nenhuma música deste gênero.'}</li>`;
   songsSig = '';
   renderSongs();
 }
@@ -574,7 +661,7 @@ $('#career-min').addEventListener('change', (e) => {
 
 const tierOf = (el) => {
   const box = el.closest('[data-t]');
-  return box ? draft.tiers[+box.dataset.t] : null;
+  return box ? curTiers()[+box.dataset.t] : null;
 };
 
 $('#tiers-edit').addEventListener('input', (e) => {
@@ -609,11 +696,12 @@ $('#tiers-edit').addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]');
   if (!b || b.tagName === 'SELECT') return;
   const k = +b.closest('[data-t]').dataset.t;
-  const t = draft.tiers[k];
+  const tiers = curTiers();
+  const t = tiers[k];
   const act = b.dataset.act;
   const swap = (arr, i, j) => ([arr[i], arr[j]] = [arr[j], arr[i]]);
-  if (act === 'up' && k > 0) swap(draft.tiers, k, k - 1);
-  else if (act === 'down' && k < draft.tiers.length - 1) swap(draft.tiers, k, k + 1);
+  if (act === 'up' && k > 0) swap(tiers, k, k - 1);
+  else if (act === 'down' && k < tiers.length - 1) swap(tiers, k, k + 1);
   else if (act === 'del') {
     if (!b.dataset.confirm && (t.songs.length || t.encore)) {
       b.dataset.confirm = '1';
@@ -625,7 +713,7 @@ $('#tiers-edit').addEventListener('click', (e) => {
       }, 3500);
       return;
     }
-    draft.tiers.splice(k, 1);
+    tiers.splice(k, 1);
   } else if (act.startsWith('s-')) {
     const i = +b.closest('[data-s]').dataset.s;
     if (act === 's-up' && i > 0) swap(t.songs, i, i - 1);
@@ -654,19 +742,21 @@ const stageName = (k) => STAGES[k] || [`Etapa ${k + 1}`, ''];
 
 $('#btn-add-tier').onclick = () => {
   if (!draft) return;
-  const [name, venue] = stageName(draft.tiers.length);
-  draft.tiers.push({ id: newId(), name, venue, songs: [], encore: null, required: 0 });
+  const tiers = curGroup(true).tiers;
+  const [name, venue] = stageName(tiers.length);
+  tiers.push({ id: newId(), name, venue, songs: [], encore: null, required: 0 });
   setDirty();
   forceRender();
-  $$('#tiers-edit .tier-edit').item(draft.tiers.length - 1)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  $$('#tiers-edit .tier-edit').item(tiers.length - 1)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 };
 
 /**
- * Montar automaticamente: ordena as músicas da mais fácil para a mais difícil e divide em etapas
- * de até 5 (4 músicas + a mais difícil delas como bis). Para liberar o bis, basta passar em 3 das 4.
+ * Montar automaticamente (só o gênero escolhido): ordena as músicas dele da mais fácil para a mais difícil
+ * e divide em etapas de até 5 (4 músicas + a mais difícil delas como bis). Para liberar o bis, basta passar em 3 das 4.
  */
-function autoCareer() {
+function autoTiers() {
   const ids = libraryIds()
+    .filter((id) => genreOf(id) === curGenre)
     .map((id) => ({ id, s: songStars(libraryMeta(id)), d: libraryMeta(id)?.duration || 0 }))
     .sort((a, b) => a.s - b.s || a.d - b.d)
     .map((x) => x.id);
@@ -678,25 +768,21 @@ function autoCareer() {
     groups.push(rest.slice(0, take));
     rest = rest.slice(take);
   }
-  return {
-    v: 1,
-    name: draft?.name || 'Turnê do Vilão',
-    minStars: draft?.minStars || 0,
-    tiers: groups.map((g, k) => {
-      const [name, venue] = stageName(k);
-      const encore = g.length >= 3 ? g[g.length - 1] : null;
-      const songs = encore ? g.slice(0, -1) : g;
-      return { id: newId(), name, venue, songs, encore, required: songs.length >= 4 ? songs.length - 1 : songs.length };
-    }),
-  };
+  return groups.map((g, k) => {
+    const [name, venue] = stageName(k);
+    const encore = g.length >= 3 ? g[g.length - 1] : null;
+    const songs = encore ? g.slice(0, -1) : g;
+    return { id: newId(), name, venue, songs, encore, required: songs.length >= 4 ? songs.length - 1 : songs.length };
+  });
 }
 
 $('#btn-career-auto').onclick = (e) => {
   const b = e.currentTarget;
-  if (!libraryIds().length) return toast('Envie algumas músicas primeiro.');
-  if (draft?.tiers.length && !b.dataset.confirm) {
+  if (!draft) return;
+  if (!libraryIds().some((id) => genreOf(id) === curGenre)) return toast(`Nenhuma música com o gênero ${genreName(curGenre)}. Defina o gênero das músicas na aba Músicas.`, 4000);
+  if (curTiers().length && !b.dataset.confirm) {
     b.dataset.confirm = '1';
-    b.textContent = 'Substituir as etapas atuais?';
+    b.textContent = `Substituir as etapas de ${genreName(curGenre)}?`;
     setTimeout(() => {
       delete b.dataset.confirm;
       b.textContent = 'Montar automaticamente';
@@ -705,24 +791,32 @@ $('#btn-career-auto').onclick = (e) => {
   }
   delete b.dataset.confirm;
   b.textContent = 'Montar automaticamente';
-  draft = autoCareer();
+  const tiers = autoTiers();
+  curGroup(true).tiers = tiers;
   setDirty();
-  renderCareerEditor();
-  toast(`Montei ${draft.tiers.length} ${draft.tiers.length === 1 ? 'etapa' : 'etapas'}. Confira e clique em “Salvar carreira”.`, 4000);
+  forceRender();
+  toast(`Montei ${tiers.length} ${tiers.length === 1 ? 'etapa' : 'etapas'} de ${genreName(curGenre)}. Confira e clique em “Salvar carreira”.`, 4000);
 };
 
 $('#btn-career-save').onclick = async () => {
   if (!draft) return;
-  const empty = draft.tiers.findIndex((t) => !t.songs.length && !t.encore);
-  if (empty >= 0) return toast(`A etapa ${empty + 1} está sem músicas. Adicione alguma ou apague a etapa.`, 4000);
+  for (const g of draft.genres) {
+    const empty = g.tiers.findIndex((t) => !t.songs.length && !t.encore);
+    if (empty < 0) continue;
+    curGenre = g.genre;
+    forceRender();
+    return toast(`${genreName(g.genre)}: a etapa ${empty + 1} está sem músicas. Adicione alguma ou apague a etapa.`, 4000);
+  }
   const btn = $('#btn-career-save');
   btn.disabled = true;
   try {
-    const r = await adminFetch('/api/career', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(draft) });
+    // gêneros sem nenhuma etapa não precisam ir para o servidor
+    const body = { ...draft, v: 2, genres: draft.genres.filter((g) => g.tiers.length) };
+    const r = await adminFetch('/api/career', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const reply = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(reply.error || 'Não consegui salvar a carreira.');
-    careerSaved = reply.career;
-    draft = structuredClone(reply.career);
+    careerSaved = normalizeCareer(reply.career);
+    draft = structuredClone(careerSaved);
     setDirty(false);
     renderCareerEditor();
     toast('Carreira salva! Os jogadores já veem as etapas novas.');

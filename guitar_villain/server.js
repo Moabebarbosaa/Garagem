@@ -173,6 +173,7 @@ function summary(id, data) {
     id,
     title: data.title,
     artist: data.artist,
+    genre: data.genre || '',
     bpm: data.bpm,
     duration: data.duration,
     stars: parts[0].stars,
@@ -244,6 +245,20 @@ function cleanText(v, max) {
   return String(v ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, max);
 }
 
+/**
+ * Gênero de uma música ("Rock", "Sertanejo"…). Se já existe um igual com outra caixa ("rock"), usa a grafia
+ * que já existe, para não virar dois gêneros na carreira.
+ */
+function cleanGenre(v) {
+  let g = cleanText(v, 30).replace(/\s+/g, ' ');
+  if (!g) return '';
+  g = g.charAt(0).toLocaleUpperCase('pt-BR') + g.slice(1); // "rock" → "Rock"
+  const low = g.toLocaleLowerCase('pt-BR');
+  for (const s of library.values()) if (s.genre && s.genre.toLocaleLowerCase('pt-BR') === low) return s.genre;
+  for (const c of career.genres || []) if (c.genre && c.genre.toLocaleLowerCase('pt-BR') === low) return c.genre;
+  return g;
+}
+
 function finite(v, min, max) {
   const n = Number(v);
   if (!Number.isFinite(n) || n < min || n > max) throw new Error('número fora do intervalo');
@@ -271,6 +286,7 @@ function cleanAnalysis(a) {
     v: 2,
     title: cleanText(a.title, 60) || 'Música sem nome',
     artist: cleanText(a.artist, 60),
+    genre: cleanGenre(a.genre),
     bpm: Math.round(finite(a.bpm, 20, 400) * 100) / 100,
     duration,
     previewT: finite(a.previewT, 0, duration),
@@ -378,6 +394,8 @@ async function handleUpload(req, res) {
     for (const bytes of audio) hash.update(bytes);
     const id = 'up-' + hash.digest('hex').slice(0, 16);
     const replaced = library.has(id); // o mesmo áudio de novo: atualiza as notas e o título
+    if (replaced && !analysis.genre) analysis.genre = library.get(id).genre || '';
+    if (!analysis.genre) delete analysis.genre;
     analysis.stems.forEach((st, i) => {
       st.file = st.key === 'mix' ? `${id}.mp3` : `${id}.${st.key}.${st.ext}`;
       delete st.size;
@@ -399,7 +417,7 @@ async function handleUpload(req, res) {
   }
 }
 
-/** PATCH /api/songs/:id (título e artista) e DELETE /api/songs/:id — só o admin. */
+/** PATCH /api/songs/:id (título, artista e gênero) e DELETE /api/songs/:id — só o admin. */
 async function handleSongAdmin(req, res, id) {
   if (!isAdmin(req)) return sendJson(res, 403, { error: 'Só o admin pode mexer nas músicas.' });
   if (!library.has(id)) return sendJson(res, 404, { error: 'Essa música não existe mais.' });
@@ -420,6 +438,7 @@ async function handleSongAdmin(req, res, id) {
     const data = readSong(id);
     if (patch.title !== undefined) data.title = cleanText(patch.title, 60) || data.title;
     if (patch.artist !== undefined) data.artist = cleanText(patch.artist, 60);
+    if (patch.genre !== undefined) data.genre = cleanGenre(patch.genre);
     const jsonPath = path.join(UPLOAD_DIR, `${id}.json`);
     fs.writeFileSync(`${jsonPath}.tmp`, JSON.stringify(data));
     fs.renameSync(`${jsonPath}.tmp`, jsonPath);
@@ -431,43 +450,60 @@ async function handleSongAdmin(req, res, id) {
 }
 
 // ---------------------------------------------------------------- Modo Carreira
-// O admin monta etapas (como no Guitar Hero 3): cada uma tem um nome, um local, algumas músicas e,
-// opcionalmente, um bis. O progresso de cada jogador fica no navegador dele; aqui só fica a configuração.
+// Uma carreira por gênero musical. Cada uma tem etapas (como no Guitar Hero 3): um nome, um local, algumas
+// músicas e, opcionalmente, um bis. O jogador escolhe o gênero e depois o instrumento; o progresso fica
+// no navegador dele, aqui só fica a configuração.
+// Formato: { v: 2, name, minStars, genres: [{ genre, tiers: [...] }] }. genre '' = músicas sem gênero.
+// O formato 1 (uma lista de etapas só) vira o gênero ''.
 const CAREER_FILE = path.join(UPLOAD_DIR, 'career.json');
 const MAX_TIERS = 30;
 const MAX_TIER_SONGS = 12;
-let career = { v: 1, name: 'Turnê do Vilão', minStars: 0, tiers: [] };
+const MAX_GENRES = 24;
+let career = { v: 2, name: 'Turnê do Vilão', minStars: 0, genres: [] };
 
 /** Confere a carreira enviada pelo admin. Músicas que não existem mais são tiradas. */
 function cleanCareer(c) {
-  if (!c || typeof c !== 'object' || !Array.isArray(c.tiers)) throw new Error('formato inválido');
-  if (c.tiers.length > MAX_TIERS) throw new Error(`no máximo ${MAX_TIERS} etapas`);
-  const out = { v: 1, name: cleanText(c.name, 40) || 'Modo Carreira', minStars: Math.round(num(c.minStars, 0, 5, 0)), tiers: [] };
-  const ids = new Set();
-  for (const t of c.tiers) {
-    let id = String(t?.id ?? '').replace(/[^a-z0-9-]/gi, '').slice(0, 24);
-    if (!id || ids.has(id)) id = 't' + crypto.randomBytes(4).toString('hex');
-    ids.add(id);
-    const seen = new Set();
-    const songs = [];
-    for (const v of Array.isArray(t.songs) ? t.songs : []) {
-      const sid = String(v);
-      if (UPLOAD_ID.test(sid) && library.has(sid) && !seen.has(sid) && songs.length < MAX_TIER_SONGS) {
-        seen.add(sid);
-        songs.push(sid);
+  if (!c || typeof c !== 'object') throw new Error('formato inválido');
+  const groups = Array.isArray(c.genres) ? c.genres : Array.isArray(c.tiers) ? [{ genre: '', tiers: c.tiers }] : null;
+  if (!groups) throw new Error('formato inválido');
+  if (groups.length > MAX_GENRES) throw new Error(`no máximo ${MAX_GENRES} gêneros`);
+  const out = { v: 2, name: cleanText(c.name, 40) || 'Modo Carreira', minStars: Math.round(num(c.minStars, 0, 5, 0)), genres: [] };
+  const ids = new Set(); // ids das etapas: únicos em todos os gêneros (o progresso é guardado por etapa)
+  const genresSeen = new Set();
+  for (const g of groups) {
+    if (!g || !Array.isArray(g.tiers)) throw new Error('formato inválido');
+    if (g.tiers.length > MAX_TIERS) throw new Error(`no máximo ${MAX_TIERS} etapas por gênero`);
+    const genre = cleanText(g.genre, 30).replace(/\s+/g, ' ');
+    const key = genre.toLocaleLowerCase('pt-BR');
+    if (genresSeen.has(key)) throw new Error(`o gênero "${genre || 'sem gênero'}" aparece duas vezes`);
+    genresSeen.add(key);
+    const tiers = [];
+    for (const t of g.tiers) {
+      let id = String(t?.id ?? '').replace(/[^a-z0-9-]/gi, '').slice(0, 24);
+      if (!id || ids.has(id)) id = 't' + crypto.randomBytes(4).toString('hex');
+      ids.add(id);
+      const seen = new Set();
+      const songs = [];
+      for (const v of Array.isArray(t.songs) ? t.songs : []) {
+        const sid = String(v);
+        if (UPLOAD_ID.test(sid) && library.has(sid) && !seen.has(sid) && songs.length < MAX_TIER_SONGS) {
+          seen.add(sid);
+          songs.push(sid);
+        }
       }
+      const enc = String(t.encore ?? '');
+      const encore = UPLOAD_ID.test(enc) && library.has(enc) && !seen.has(enc) ? enc : null;
+      tiers.push({
+        id,
+        name: cleanText(t.name, 40) || `Etapa ${tiers.length + 1}`,
+        venue: cleanText(t.venue, 40),
+        songs,
+        encore,
+        // quantas músicas da etapa é preciso passar para liberar o bis (ou a próxima etapa, se não tiver bis)
+        required: songs.length ? Math.round(num(t.required ?? songs.length, 1, songs.length, songs.length)) : 0,
+      });
     }
-    const enc = String(t.encore ?? '');
-    const encore = UPLOAD_ID.test(enc) && library.has(enc) && !seen.has(enc) ? enc : null;
-    out.tiers.push({
-      id,
-      name: cleanText(t.name, 40) || `Etapa ${out.tiers.length + 1}`,
-      venue: cleanText(t.venue, 40),
-      songs,
-      encore,
-      // quantas músicas da etapa é preciso passar para liberar o bis (ou a próxima etapa, se não tiver bis)
-      required: songs.length ? Math.round(num(t.required ?? songs.length, 1, songs.length, songs.length)) : 0,
-    });
+    out.genres.push({ genre, tiers });
   }
   return out;
 }
@@ -491,7 +527,8 @@ async function handleCareerSave(req, res) {
   try {
     career = cleanCareer(JSON.parse((await readBody(req, 256 * 1024)).toString('utf8')));
     saveCareer();
-    console.log(`   🏆 Carreira salva: ${career.tiers.length} etapa(s)`);
+    const nTiers = career.genres.reduce((a, g) => a + g.tiers.length, 0);
+    console.log(`   🏆 Carreira salva: ${career.genres.length} gênero(s), ${nTiers} etapa(s)`);
     sendJson(res, 200, { career });
   } catch (err) {
     sendJson(res, 400, { error: `Não consegui salvar a carreira: ${err.message}.` });
@@ -501,7 +538,7 @@ async function handleCareerSave(req, res) {
 /** Tira da carreira uma música apagada. */
 function removeFromCareer(id) {
   let changed = false;
-  for (const t of career.tiers) {
+  for (const t of career.genres.flatMap((g) => g.tiers)) {
     if (t.songs.includes(id)) {
       t.songs = t.songs.filter((s) => s !== id);
       t.required = Math.min(t.required, t.songs.length);

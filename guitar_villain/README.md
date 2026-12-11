@@ -9,7 +9,7 @@ O menu principal segue o Guitar Hero 3:
 
 | Modo | O que é |
 | --- | --- |
-| **Modo Carreira** | Etapas em sequência, cada uma num palco, com bis. Montada pelo admin (veja [Modo Carreira](#modo-carreira)). |
+| **Modo Carreira** | Uma carreira por gênero musical: escolha o gênero, depois o instrumento (ou a Geral). Etapas em sequência, cada uma num palco, com bis. Montada pelo admin (veja [Modo Carreira](#modo-carreira)). |
 | **Treino** | Qualquer música, sozinho, com recordes salvos no navegador. |
 | **Multiplayer** | **Battle Royale** (todos contra todos, de 2 a 8) ou **Banda contra banda** (2x2, 3x3 ou 4x4; veja [Banda contra banda](#banda-contra-banda)). Todas as salas têm nome e aparecem na lista do Multiplayer: na **aberta** qualquer um entra; na **fechada** só entra quem tem o código. |
 | **Configurações** | Nome, cor, teclas, velocidade, volume e atraso do áudio. |
@@ -71,7 +71,9 @@ No multiplayer, o líder da sala escolhe a dificuldade de todo mundo.
 
 ## Modo Carreira
 
-Como no Guitar Hero 3, a carreira é uma sequência de **etapas**. Cada etapa tem um nome, um local (o palco do show), algumas músicas e, se o admin quiser, um **bis**:
+Ao abrir a carreira, o jogador escolhe primeiro o **gênero** (cada gênero é uma carreira própria, com as suas etapas) e depois o **instrumento** com que vai tocar a carreira inteira: Geral (a banda toda), guitarra, baixo, teclado ou bateria. Só aparecem os instrumentos que alguma música daquele gênero tem; músicas sem o instrumento escolhido ficam de fora. O Esc volta um passo (etapas → instrumento → gênero → menu).
+
+Como no Guitar Hero 3, cada carreira é uma sequência de **etapas**. Cada etapa tem um nome, um local (o palco do show), algumas músicas e, se o admin quiser, um **bis**:
 
 1. No começo só a primeira etapa está liberada.
 2. Passe nas músicas da etapa (o admin define quantas: todas, ou por exemplo 3 de 4) e a plateia pede **bis**: ele aparece na lista, e a tela de resultado já oferece o botão **Tocar o bis**.
@@ -79,18 +81,20 @@ Como no Guitar Hero 3, a carreira é uma sequência de **etapas**. Cada etapa te
 
 **Passar** numa música é terminá-la sem ser vaiado (na carreira a plateia sempre pode te expulsar, mesmo com "Sem falha" ligado). O admin pode exigir também um mínimo de estrelas. As estrelas vêm do quanto você acerta: 5 com 98% ou mais, 4 com 90%, 3 com 75%, 2 com 55%.
 
-O progresso fica guardado **no navegador de cada jogador, separado por dificuldade**: dá para zerar no Fácil e começar de novo no Expert. A tela da carreira mostra, em cada dificuldade, quantas etapas você já concluiu e quantas estrelas juntou. Você escolhe o instrumento de cada música (Geral, guitarra, baixo, teclado ou bateria, conforme o que ela tiver).
+O progresso fica guardado **no navegador de cada jogador, separado por instrumento e por dificuldade**: dá para zerar o Rock na guitarra no Fácil e começar de novo na bateria ou no Expert. A tela da carreira mostra, em cada dificuldade, quantas etapas você já concluiu e quantas estrelas juntou. (O progresso de antes dos gêneros passou para o instrumento que o jogador usava, a Geral se nunca escolheu.)
 
 ### Montando a carreira (admin)
 
-No painel do admin, aba **Modo Carreira**:
+O **gênero** de cada música é definido ao enviar (campo Gênero, com sugestões) ou depois, na aba **Músicas** (campo Gênero de cada música + Salvar). "rock" e "Rock" contam como o mesmo gênero.
 
-- **Montar automaticamente:** ordena as músicas da mais fácil para a mais difícil (pelas estrelas da pista Geral) e divide em etapas de até 4 músicas + a mais difícil do grupo como bis, com nomes e palcos prontos ("Começando na garagem", "Bar da Esquina"…). Para liberar o bis, basta passar em 3 das 4.
+No painel do admin, aba **Modo Carreira**, escolha em **Gênero que você está montando** qual carreira editar (só as músicas daquele gênero aparecem para adicionar). Para cada gênero:
+
+- **Montar automaticamente:** ordena as músicas do gênero da mais fácil para a mais difícil (pelas estrelas da pista Geral) e divide em etapas de até 4 músicas + a mais difícil do grupo como bis, com nomes e palcos prontos ("Começando na garagem", "Bar da Esquina"…). Para liberar o bis, basta passar em 3 das 4.
 - Ou monte do seu jeito: **+ Nova etapa**, nome e local, **Adicionar música**, bis, e quantas músicas é preciso passar. As setas mudam a ordem das etapas e das músicas.
 - **Para uma música contar:** basta terminar sem ser vaiado, ou exigir de 2 a 5 estrelas.
 - Clique em **Salvar carreira**. Os jogadores veem as etapas novas na próxima vez que abrirem a carreira, e quem já tinha progresso continua de onde parou (o progresso é guardado por etapa).
 
-Apagar uma música também a tira da carreira. A configuração fica em `uploads/career.json`.
+Apagar uma música também a tira da carreira. A configuração fica em `uploads/career.json` (formato 2, com `genres`; uma carreira do formato antigo vira o grupo **Variadas**, das músicas sem gênero, e continua funcionando).
 
 ## Banda contra banda
 
@@ -191,7 +195,7 @@ public/
   css/admin.css      estilos só do painel do admin
   css/style.css
   js/main.js         menu, carreira, treino, salas online (inclusive banda contra banda) e resultados
-  js/career.js       Modo Carreira: etapas liberadas, bis, progresso por dificuldade (no navegador)
+  js/career.js       Modo Carreira: carreira por gênero, etapas liberadas, bis, progresso por instrumento e dificuldade (no navegador)
   js/admin.js        painel do admin: envio e edição de músicas, editor da carreira
   js/net.js          WebSocket + sincronização de relógio (fica conectado desde que o jogo abre, para contar quem está online)
   js/music.js        acesso à música escolhida (todas vêm de library.js) e formatação de tempo

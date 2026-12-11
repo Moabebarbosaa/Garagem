@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07040c">
+  <meta name="robots" content="noindex">
+  <title>Band Hero — Painel do admin</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=Metal+Mania&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/admin.css">
+</head>
+<body class="admin-page">
+  <div class="stage-bg" aria-hidden="true"><div class="grid"></div><div class="glow"></div></div>
+
+  <main class="admin-wrap">
+    <header class="screen-head">
+      <a href="./" class="btn ghost small">← Voltar ao jogo</a>
+      <div class="screen-title">
+        <span class="kicker">Band Hero</span>
+        <h2>Painel do admin</h2>
+      </div>
+      <button id="btn-logout" class="btn ghost small hidden">Sair do admin</button>
+    </header>
+
+    <!-- LOGIN -->
+    <section id="login" class="panel login-panel hidden">
+      <h2>Entrar como admin</h2>
+      <p class="hint">A senha aparece no terminal quando o servidor liga. Para fixar uma, crie o arquivo <b>senha-admin.txt</b> na pasta do jogo ou use a variável <b>ADMIN_SENHA</b>.</p>
+      <label class="field">
+        <span>Senha</span>
+        <input id="admin-pass" type="password" autocomplete="current-password">
+      </label>
+      <p id="admin-error" class="up-error hidden"></p>
+      <button id="btn-login" class="btn primary big">Entrar</button>
+    </section>
+
+    <!-- PAINEL -->
+    <section id="panel" class="hidden">
+      <nav class="tabs" role="tablist">
+        <button class="tab" data-tab="musicas" role="tab">🎵 Músicas <small id="tab-count"></small></button>
+        <button class="tab" data-tab="carreira" role="tab">🏆 Modo Carreira <small id="tab-dirty" class="dirty-dot hidden">●</small></button>
+      </nav>
+
+      <!-- MÚSICAS -->
+      <div id="tab-musicas" class="tab-body">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Músicas</h2>
+            <button id="btn-upload" class="btn primary">+ Enviar música</button>
+            <input id="file-upload" type="file" accept=".mp3,.m4a,audio/mpeg,audio/mp4" multiple hidden>
+          </div>
+          <p class="hint">Envie um MP3 com a música inteira ou <b>todas as faixas separadas de uma vez</b> (do Moises, por exemplo): guitarra, baixo, teclado e bateria viram instrumentos que os jogadores escolhem, e o jogo monta também a pista Geral. A análise roda neste navegador e leva alguns segundos.</p>
+          <ul id="admin-songs" class="admin-songs"></ul>
+        </div>
+      </div>
+
+      <!-- CARREIRA -->
+      <div id="tab-carreira" class="tab-body hidden">
+        <div class="panel career-settings">
+          <div class="panel-head">
+            <h2>Modo Carreira</h2>
+            <span id="career-dirty" class="dirty hidden">alterações não salvas</span>
+            <button id="btn-career-auto" class="btn small">Montar automaticamente</button>
+            <button id="btn-career-save" class="btn primary" disabled>Salvar carreira</button>
+          </div>
+          <div class="cs-grid">
+            <label class="field">
+              <span>Nome da carreira</span>
+              <input id="career-name-in" maxlength="40" placeholder="Ex.: Turnê do Vilão">
+            </label>
+            <label class="field">
+              <span>Para uma música contar na carreira</span>
+              <select id="career-min">
+                <option value="0">Basta terminar sem ser vaiado</option>
+                <option value="2">Pelo menos 2 estrelas</option>
+                <option value="3">Pelo menos 3 estrelas</option>
+                <option value="4">Pelo menos 4 estrelas</option>
+                <option value="5">5 estrelas (quase perfeito)</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint">Como no Guitar Hero 3: a carreira é uma sequência de etapas, cada uma num palco. O jogador passa nas músicas da etapa para a plateia pedir <b>bis</b>; passando no bis, abre a próxima etapa (sem bis, abre direto). As estrelas vêm do quanto o jogador acerta: 5 com 98% ou mais, 4 com 90%, 3 com 75%, 2 com 55%. Cada jogador guarda o próprio progresso, separado por dificuldade.</p>
+        </div>
+        <div id="tiers-edit" class="tiers-edit"></div>
+        <div class="tiers-actions">
+          <button id="btn-add-tier" class="btn">+ Nova etapa</button>
+        </div>
+        <div class="panel unused-box">
+          <h2>Músicas fora da carreira <small id="unused-count"></small></h2>
+          <p class="hint">Continuam no Treino e no Multiplayer. Para pôr uma na carreira, use “Adicionar música” numa etapa.</p>
+          <ul id="unused" class="unused"></ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- NOVA MÚSICA -->
+  <div id="modal-upload" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="upload-title">
+    <div class="panel modal-panel">
+      <button class="modal-close" data-close>×</button>
+      <h2 id="upload-title">Nova música</h2>
+      <p class="hint" id="up-file"></p>
+      <div id="up-stems" class="hidden">
+        <p class="hint">Confira o instrumento de cada faixa. Guitarra, baixo, teclado e bateria viram pistas que dá para escolher; voz e outros só tocam junto.</p>
+        <ul id="up-stem-list" class="stem-list"></ul>
+        <button id="btn-up-analyze" class="btn primary">Analisar as faixas</button>
+      </div>
+      <div class="up-progress" id="up-progress">
+        <div class="bar"><span id="up-bar"></span></div>
+        <span id="up-label">Lendo o arquivo…</span>
+      </div>
+      <p id="up-error" class="up-error hidden"></p>
+      <div id="up-result" class="hidden">
+        <div class="song-info" id="up-summary"></div>
+        <ul id="up-parts" class="part-list"></ul>
+        <div class="field">
+          <span>Andamento. Ouça com o metrônomo: os cliques devem cair junto com a batida da música.</span>
+          <div id="up-tempo" class="seg seg3"></div>
+          <button id="btn-up-listen" class="btn small">▶ Ouvir com o metrônomo</button>
+        </div>
+      </div>
+      <label class="field">
+        <span>Título</span>
+        <input id="up-title-in" maxlength="60" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>Banda / artista</span>
+        <input id="up-artist-in" maxlength="60" autocomplete="off">
+      </label>
+      <div class="modal-actions">
+        <button class="btn ghost" data-close>Cancelar</button>
+        <button id="btn-up-save" class="btn primary" disabled>Salvar música</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="js/admin.js"></script>
+</body>
+</html>

@@ -414,6 +414,29 @@ a.link { font-size: inherit; }
 #career-detail .seg .stars { display: block; color: var(--gold); font-size: 10px; }
 #career-detail .btn.big { width: 100%; }
 
+/* carreira: escolha do gênero e do instrumento */
+.career-pick { display: flex; flex-direction: column; gap: 14px; }
+.career-pick > h2 { margin: 0; font-size: 20px; letter-spacing: 0.04em; }
+.career-pick > .hint { margin: -6px 0 0; }
+.pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.pick-card {
+  display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 18px 18px 16px; border-radius: var(--radius);
+  background: var(--panel); border: 1px solid var(--line); color: var(--text); font: inherit; cursor: pointer;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35); transition: border-color 0.15s, transform 0.15s, background 0.15s; outline: none;
+}
+.pick-card:hover:not(:disabled), .pick-card:focus-visible { border-color: rgba(255, 255, 255, 0.3); transform: translateY(-2px); }
+.pick-card.last { border-color: var(--accent-2); }
+.pick-card:disabled { opacity: 0.4; cursor: not-allowed; }
+.pick-card .pc-icon { font-size: 30px; line-height: 1; }
+.pick-card .pc-name { font-family: var(--display); font-size: 30px; line-height: 1.05; color: #fff; }
+.pick-card .pc-sub { color: var(--muted); font-size: 13px; line-height: 1.45; }
+.pick-card .pc-prog { margin-top: 4px; font-size: 13px; font-weight: 700; color: #e9d5ff; }
+.pick-card .pc-prog.done { color: #86efac; }
+.career-path { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; padding: 12px 18px; }
+.career-path .cp-item { display: flex; align-items: center; gap: 8px; }
+.career-path .cp-item span { color: var(--muted); font-size: 13px; }
+.career-path .cp-item b { font-size: 17px; }
+
 /* ---------- multiplayer ---------- */
 .multi-grid { width: min(980px, 100%); display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
 @media (max-width: 760px) { .multi-grid { grid-template-columns: 1fr; } }
