@@ -28,6 +28,33 @@ body {
 button, input { font: inherit; color: inherit; }
 .hidden { display: none !important; }
 
+/* ---------- barra de scroll (tema neon) ---------- */
+/* Chrome, Edge, Safari: gradiente rosa→roxo com brilho */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  box-shadow: 0 0 8px rgba(255, 46, 99, 0.45);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #ff5c86, #c084fc);
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:horizontal { background: linear-gradient(90deg, var(--accent), var(--accent-2)); background-clip: padding-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+/* Firefox (só onde ::-webkit-scrollbar não existe, para o Chrome manter o gradiente) */
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--accent) rgba(255, 255, 255, 0.04); }
+}
+
 /* ---------- fundo de palco ---------- */
 .stage-bg { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
 .stage-bg .glow {
